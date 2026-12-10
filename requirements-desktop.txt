@@ -1,0 +1,2 @@
+pywebview>=6,<7
+-r requirements-optional.txt

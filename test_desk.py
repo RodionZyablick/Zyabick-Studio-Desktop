@@ -1,0 +1,247 @@
+import http.client,io,json,os,shutil,subprocess,tempfile,threading,time,unittest
+from datetime import datetime,timedelta,timezone
+from pathlib import Path
+from unittest.mock import patch
+from urllib.parse import quote
+from types import SimpleNamespace
+from desktop import NativeDialog
+from app import Desk,Server,byte_range
+import autocut, episode, studio
+
+EP='Episode_20261126_080000_abc123'
+CLIP='Short_01'
+CID='UC'+'a'*22
+
+class DeskTests(unittest.TestCase):
+    def setUp(self):
+        self.temp=tempfile.TemporaryDirectory()
+        self.root=Path(self.temp.name)
+        self.d=Desk(self.root);self.server=Server(self.d)
+        self.port=self.server.server_address[1]
+        self.t=threading.Thread(target=self.server.serve_forever,daemon=True);self.t.start()
+    def tearDown(self):
+        self.server.shutdown();self.server.server_close();self.temp.cleanup()
+    def req(self,path='/',body=None,key=True,headers=None):
+        opts=dict(headers or {})
+        if key:opts['X-Zyabick-Key']=self.d.secret
+        if isinstance(body,dict):body=json.dumps(body).encode()
+        c=http.client.HTTPConnection('127.0.0.1',self.port,timeout=12)
+        c.request('POST' if body is not None else 'GET',path,body,opts)
+        r=c.getresponse()
+        out=r.status,dict(r.getheaders()),r.read()
+        c.close()
+        return out
+    def seed(self):
+        p=self.root/EP;part=p/CLIP;part.mkdir(parents=True)
+        (p/'queue.json').write_text(json.dumps({'privacy':'local_only','source':'Test','results':[{'folder':CLIP,'state':'ready_for_review'}]}))
+        (part/'Short_Final.mp4').write_bytes(b'0123456789')
+        (part/'Short.srt').write_text('test subtitles')
+        (part/'YouTube.json').write_text(json.dumps({'title':'Test','description':'D','tags':['A']}))
+        return part
+    def import_(self,filename,content):
+        code,_,b=self.req('/api/import',content,headers={'X-File-Name':quote(filename)})
+        self.assertEqual(code,200,b)
+        return json.loads(b)['id']
+    def wait(self,j):
+        for _ in range(240):
+            code,_,b=self.req('/api/state')
+            job=json.loads(b)['jobs'][j]
+            if job['state']!='running':return job
+            time.sleep(.25)
+        self.fail('Job did not finish')
+    def test_assets_and_token(self):
+        status,h,b=self.req('/',key=False)
+        self.assertEqual(status,200)
+        self.assertIn('Zyabick Studio',b.decode())
+        self.assertIn("frame-ancestors 'none'",h['Content-Security-Policy'])
+        for p in ('/app.js','/style.css'):
+            self.assertEqual(self.req(p,key=False)[0],200)
+        self.assertEqual(self.req('/api/state',key=False)[0],403)
+        self.assertEqual(self.req('/api/state',headers={'Host':'example.org'})[0],403)
+        self.assertEqual(self.req('/api/edit',{},headers={'Origin':'https://example.org'})[0],403)
+        self.assertEqual(self.req('/api/edit?key='+self.d.secret,{},key=False)[0],403)
+    def test_ranges_and_paths(self):
+        self.seed()
+        target=f'/media/{EP}/{CLIP}/Short_Final.mp4?key={self.d.secret}'
+        code,h,b=self.req(target,key=False,headers={'Range':'bytes=2-5'})
+        self.assertEqual((code,h['Content-Range'],b),(206,'bytes 2-5/10',b'2345'))
+        self.assertEqual(self.req(target,headers={'Range':'bytes=20-'})[0],416)
+        self.assertEqual(self.req(f'/media/{EP}/{CLIP}/upload-receipt.json')[0],404)
+        self.assertEqual(self.req('/api/queue?episode='+quote('../etc'))[0],404)
+        self.assertEqual(byte_range('bytes=-3',10),(7,9,True))
+    def test_validation_and_edit(self):
+        p=self.seed()
+        self.assertEqual(self.req('/api/process',{})[0],400)
+        self.assertEqual(self.req('/api/import',b'x',headers={'X-File-Name':'script.py'})[0],400)
+        i=self.import_('../safe.srt',b'hello')
+        self.assertEqual(self.d.inputs[i][0].parent,self.d.inbox)
+        data={'episode':EP,'clip':CLIP,'title':'Новый заголовок','description':'Точное описание','tags':['Z','Z','S']}
+        self.assertEqual(self.req('/api/edit',data)[0],200)
+        self.assertEqual(json.loads((p/'YouTube.json').read_text())['tags'],['Z','S'])
+        data['title']='<bad>'
+        self.assertEqual(self.req('/api/edit',data)[0],400)
+        (p/'upload-pending.json').write_text('{}')
+        data['title']='Valid'
+        self.assertEqual(self.req('/api/edit',data)[0],400)
+        self.assertEqual(self.req('/api/upload',{'reviewed':True})[0],400)
+    def test_job_cleanup_and_queue(self):
+        src=self.import_('test.mp4',b'video')
+        sub=self.import_('test.srt',b'srt')
+        def fake(src,dest,work,*args,progress,edit_style):
+            dest.mkdir()
+            (dest/'queue.json').write_text(json.dumps({'privacy':'local_only','source':'internal','results':[]}))
+            return 0
+        with patch('episode.process',fake),patch.object(self.d,'dep',return_value={'ffmpeg':True,'ffprobe':True,'asr':False}):
+            code,_,body=self.req('/api/process',{'video':src,'srt':sub,'title':'Demo','rights':True})
+            self.assertEqual(code,200,body)
+            job=self.wait(json.loads(body)['job'])
+        self.assertEqual(job['state'],'done')
+        self.assertFalse(list(self.d.inbox.iterdir()))
+        queue=self.req('/api/queue?episode='+job['result']['episode'])
+        self.assertEqual(json.loads(queue[2])['source'],'test.mp4')
+    def test_native_source_can_retry_after_subtitle_error(self):
+        source=self.root/'untouched.mp4'
+        source.write_bytes(b'native original')
+        src='native-id'
+        self.d.inputs[src]=(source,source.name)
+        self.d.native_inputs.add(src)
+        with patch('episode.process',side_effect=ValueError('Неверный SRT')),patch.object(self.d,'dep',return_value={'ffmpeg':True,'ffprobe':True,'asr':False}):
+            for data in (b'\xff\xfe',b'00:00:00,000 --> 00:00:01,000\nText'):
+                srt=self.import_('test.srt',data)
+                code,_,body=self.req('/api/process',{'video':src,'srt':srt,'title':'Demo','rights':True})
+                self.assertEqual(code,200,body)
+                self.assertEqual(self.wait(json.loads(body)['job'])['state'],'failed')
+                self.assertIn(src,self.d.inputs)
+                self.assertFalse(list(self.d.inbox.iterdir()))
+        self.assertEqual(source.read_bytes(),b'native original')
+
+    def test_sidecar_rejected_for_copied_video(self):
+        src=self.import_('copied.mp4',b'video')
+        code,_,body=self.req('/api/process',{'video':src,'sidecar':True,'title':'Demo','rights':True})
+        self.assertEqual(code,400)
+        self.assertIn('недоступен',json.loads(body)['error'])
+
+    def test_manual_srt_takes_priority_and_keeps_neighbor(self):
+        video=self.root/'original.mp4'
+        neighbor=video.with_suffix('.srt')
+        video.write_bytes(b'video')
+        neighbor.write_bytes(b'neighbor')
+        self.d.inputs['native']=(video,video.name)
+        self.d.native_inputs.add('native')
+        srt=self.import_('chosen.srt',b'manually selected')
+        def fake(src,dest,work,entities,subtitle,*args,**kwargs):
+            self.assertEqual(subtitle.read_bytes(),b'manually selected')
+            dest.mkdir()
+            episode.write_json(dest/'queue.json',{'results':[]})
+            return 0
+        with patch('episode.process',fake),patch.object(self.d,'dep',return_value={'ffmpeg':True,'ffprobe':True,'asr':False}):
+            code,_,body=self.req('/api/process',{'video':'native','srt':srt,'sidecar':True,'title':'Demo','rights':True})
+            self.assertEqual(code,200)
+            job=self.wait(json.loads(body)['job'])
+            self.assertEqual(job['state'],'done',job)
+        self.assertEqual(json.loads((self.root/job['result']['episode']/'queue.json').read_text())['subtitle_source'],'selected')
+        self.assertEqual(neighbor.read_bytes(),b'neighbor')
+
+    def test_interrupted_job(self):
+        q=self.seed().parent/'queue.json';d=json.loads(q.read_text())
+        d['results'][0]['state']='rendering';q.write_text(json.dumps(d))
+        Desk(self.root)
+        self.assertEqual(json.loads(q.read_text())['results'][0]['state'],'failed')
+    def test_schedule_requires_review_and_preserves_date(self):
+        p=self.seed()
+        (p/'upload-receipt.json').write_text(json.dumps({'privacy':'private','video_id':'abcDEF12345','channel_id':CID}))
+        self.d.api=object();self.d.channel={'id':CID,'snippet':{'title':'Zyablick'}}
+        date=(datetime.now(timezone.utc)+timedelta(days=1)).isoformat(timespec='seconds')
+        base={'episode':EP,'clip':CLIP,'date':date}
+        self.assertEqual(self.req('/api/schedule',{**base,'reviewed':True})[0],400)
+        self.d.can_schedule=True
+        self.assertEqual(self.req('/api/schedule',base)[0],400)
+        with patch('app.selected_channel',return_value=self.d.channel),patch('schedule_release.candidate',return_value={}),patch('schedule_release.set_schedule',side_effect=lambda a,b,dt:{'status':{'privacyStatus':'private','publishAt':dt}}):
+            code,_,b=self.req('/api/schedule',{**base,'reviewed':True})
+            self.assertEqual(code,200,b)
+            self.assertEqual(self.wait(json.loads(b)['job'])['state'],'done')
+        self.assertTrue((p/'publish-receipt.json').is_file())
+        self.assertEqual(self.req('/api/schedule',{**base,'reviewed':True})[0],400)
+
+class MediaEndToEnd(unittest.TestCase):
+    setUp=DeskTests.setUp
+    tearDown=DeskTests.tearDown
+    req=DeskTests.req
+    import_=DeskTests.import_
+    wait=DeskTests.wait
+    @unittest.skipUnless(os.getenv('ZYABICK_TEST_FIXTURE'),'Set ZYABICK_TEST_FIXTURE to a local fixture folder')
+    def test_montage_remains_available(self):
+        source=Path(os.environ['ZYABICK_TEST_FIXTURE'])
+        out=self.root/'montage'
+        count=episode.process(source/'source.mp4',out,'Демо',srt=source/'source.srt',
+                              target=40,maximum=1,width=720,edit_style='montage',progress=lambda _:None)
+        self.assertEqual(count,1)
+        queue=json.loads((out/'queue.json').read_text())
+        self.assertEqual(queue['edit_style'],'montage')
+        spans=queue['results'][0]['source_spans']
+        self.assertEqual(len(spans),3)
+        self.assertTrue(all(a[1]<=b[0] for a,b in zip(spans,spans[1:])))
+        self.assertAlmostEqual(sum(end-start for start,end in spans),40,places=2)
+        self.assertAlmostEqual(episode.media_check(out/CLIP,40,720),40,delta=.15)
+
+    @unittest.skipUnless(os.getenv('ZYABICK_TEST_FIXTURE'),'Set ZYABICK_TEST_FIXTURE to a local fixture folder')
+    def test_actual_media_through_http(self):
+        source=Path(os.environ['ZYABICK_TEST_FIXTURE'])
+        srt_contents=(source/'source.srt').read_bytes()
+        corrupt=self.import_('битый.mp4',b'not a video')
+        srt=self.import_('sample.srt',srt_contents)
+        code,_,b=self.req('/api/process',{'video':corrupt,'srt':srt,'title':'Тест','rights':True})
+        self.assertEqual(code,200,b)
+        job=self.wait(json.loads(b)['job'])
+        self.assertEqual(job['state'],'failed')
+        self.assertIn('Не удалось прочитать видео',job['message'])
+        self.assertFalse(list(self.d.inbox.iterdir()))
+        self.assertFalse(list(self.root.glob('Episode_*')))
+        source_copy=self.root/'Серия 01.mp4'
+        shutil.copyfile(source/'source.mp4',source_copy)
+        adjacent=source_copy.with_suffix('.srt')
+        adjacent.write_bytes(srt_contents)
+        bridge=NativeDialog(self.d,SimpleNamespace(FileDialog=SimpleNamespace(OPEN=1)))
+        bridge._window=SimpleNamespace(create_file_dialog=lambda **_: (str(source_copy),))
+        picked=bridge.pick_video(self.d.secret)
+        self.assertEqual(picked['sidecar'],adjacent.name)
+        code,_,b=self.req('/api/process',{'video':picked['id'],'sidecar':True,'title':'Тест','rights':True,'limit':1,'seconds':40})
+        self.assertEqual(code,200,b)
+        job=self.wait(json.loads(b)['job'])
+        self.assertEqual(job['state'],'done',job)
+        self.assertEqual(job['result']['count'],1)
+        queue=self.root/job['result']['episode']
+        manifest=json.loads((queue/'queue.json').read_text())
+        self.assertEqual(manifest['edit_style'],'continuous')
+        self.assertEqual(manifest['subtitle_source'],'adjacent')
+        self.assertEqual(adjacent.read_bytes(),srt_contents)
+        self.assertEqual(source_copy.read_bytes(),(source/'source.mp4').read_bytes())
+        spans=manifest['results'][0]['source_spans']
+        self.assertEqual(len(spans),1)
+        self.assertAlmostEqual(spans[0][1]-spans[0][0],40,places=3)
+        p=queue/CLIP
+        self.assertTrue((p/'Short_Final.mp4').stat().st_size>10000)
+        self.assertTrue((p/'Short.srt').stat().st_size>50)
+        self.assertTrue(json.loads((p/'YouTube.json').read_text())['title'])
+        self.assertFalse((p/'Short_Pending.mp4').exists())
+        self.assertAlmostEqual(episode.media_check(p,40,1080),40,delta=.15)
+        url=f"/media/{job['result']['episode']}/{CLIP}"
+        code,h,body=self.req(url+'/Short_Final.mp4',headers={'Range':'bytes=0-511'})
+        self.assertEqual(code,206)
+        with (p/'Short_Final.mp4').open('rb') as video:
+            self.assertEqual(body,video.read(512))
+        self.assertEqual(self.req(url+'/Short.srt')[2],(p/'Short.srt').read_bytes())
+        cues=studio.read_srt(p/'Short.srt')
+        self.assertTrue(all(0<=c.start<c.end<=40.15 for c in cues))
+        ff=autocut.binary('ffmpeg')
+        def yellow(name):
+            pixels=autocut.run([ff,'-v','error','-nostdin','-ss',str(cues[0].start+.15),
+                   '-i',str(p/name),'-vf','crop=1080:450:0:1470','-frames:v','1',
+                   '-pix_fmt','rgb24','-c:v','rawvideo','-threads','1','-f','rawvideo','-'])
+            self.assertEqual(len(pixels),1080*450*3)
+            return sum(r>200 and g>155 and b<130 for r,g,b in zip(pixels[::3],pixels[1::3],pixels[2::3]))
+        self.assertGreater(yellow('Short_Final.mp4'),yellow('Short_Draft.mp4')+100)
+        subprocess.run([ff,'-nostdin','-v','error','-xerror','-i',str(p/'Short_Final.mp4'),'-f','null','-'],check=True)
+        self.assertFalse(list(self.d.inbox.iterdir()))
+
+if __name__=='__main__':unittest.main()

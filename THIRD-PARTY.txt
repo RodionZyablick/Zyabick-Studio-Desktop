@@ -1,0 +1,8 @@
+Portable Windows runtime: CPython 3.13.17 x64 embeddable distribution.
+Release: https://www.python.org/downloads/release/python-31317/
+Its bundled runtime/LICENSE.txt applies to the CPython distribution.
+Windows UI library metadata and licenses are retained under runtime/vendor.
+FFmpeg is downloaded directly from the Gyan build vendor after approval.
+https://www.gyan.dev/ffmpeg/builds/
+Extra package wheels are downloaded from PyPI using OPTIONAL-WHEELS.json;
+upstream per-package metadata and licenses remain in runtime/extras.

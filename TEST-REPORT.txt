@@ -1,0 +1,51 @@
+Zyabick Studio Desktop 0.5
+Проверки Python и HTTP: синтетический импорт MP4+SRT, экспорт с титрами,
+перемотка через Range, правки метаданных, сохранение очередей и защита
+приватной загрузки / повторов на подставных ответах YouTube. Проверки
+переработки: три экрана и уникальные DOM ID, выбор исходника без удаления
+оригинала, запуск нового desktop.py, отсутствие PowerShell из SETUP.cmd.
+Linux: реальный FFmpeg. GUI WebView2, установка на реальной Windows,
+точность Whisper и реальный OAuth не проверялись.
+
+0.5.1: Windows setup no longer invokes a package manager or PowerShell.
+Downloaded the exact Python installer and FFmpeg ZIP from vendor endpoints
+and matched SHA-256; verified the actual expected FFmpeg archive layout
+and extracted two Windows PE files. Checked availability of Windows x64
+Python 3.13 dependency wheels for local ASR, OAuth and Python.NET. Tested
+hash failure, allowlisted extraction and absence of WinGet/PowerShell.
+CMD/GUI not executed on a Windows device.
+
+0.5.2 Portable x64: matched SHA-256 of official embedded Python 3.13.17.
+Packaged base Windows wheels with their metadata and licenses; verified
+Windows engine/native DLLs and isolated ._pth paths. Verified all optional
+wheel hashes from PyPI and unpacked their actual files to a fresh directory.
+Validated setup branches, read-only doctor output, and Linux local media
+regressions. The embedded Windows interpreter, WebView2 and CMD launcher
+were not executed on Windows. FFmpeg is a verified first-run download,
+not distributed in the portable archive; Whisper weights aren't bundled.
+
+0.5.3 Portable x64: real Linux HTTP import with a corrupt MP4 and recovery
+followed by synthetic MP4 + SRT export. Validated H.264/yuv420p/AAC, 1080x1920,
+40 seconds, full FFmpeg decode, timed SRT download, and matching byte ranges
+of the preview MP4. A decoded frame has the actual warm-yellow burn-in
+compared with the same frame of the uncaptioned render. Simulated disk-full
+mid-export; incomplete MP4 was discarded and a succeeding clip was kept.
+Also checked malformed SRT and retry with the same native source.
+Reproduce: ZYABICK_TEST_FIXTURE="$PWD/demo" python3 -m unittest -v
+The optional Playwright browser test could not run because the Linux
+Chromium binary was absent. No native Windows/WebView2/Android execution
+or Google/YouTube sign-in, upload, or publication was performed.
+
+0.5.4 Portable x64: default continuous scene range with speech-aware edges
+and explicit fallback three-cut montage. Unit tests cover selected time
+range, dialogue edges, a no-slack clip, and short sources. Synthetic files
+exercise a 1080x1920 continuous H.264/AAC export with real ASS burn-in via
+HTTP and a 720x1280 render with three ordered legacy timing spans. No
+actual Windows, Android device or YouTube execution for this build.
+
+0.5.5 Portable x64: native selection bridge exercised with a synthetic
+Unicode-named source and exact adjacent SRT; HTTP/export regression
+confirms real 1080x1920 encoding, captions and unchanged original files.
+Tests reject unrelated, empty, oversized or linked sidecars and reject
+automatic sidecar for imported copies. Explicit SRT takes priority.
+No direct Windows/WebView2, Android or YouTube execution.

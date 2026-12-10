@@ -1,0 +1,38 @@
+<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Zyabick Studio</title><link rel="stylesheet" href="/style.css"><script src="/app.js" defer></script></head>
+<body><div class="shell">
+<aside>
+<div class="brand"><svg viewBox="0 0 40 40" aria-hidden="true"><rect x="1" y="1" width="38" height="38" rx="11"/><path d="M13 13h14l-14 14h14m-14-14v4m14 6v4"/></svg><div><strong>Zyabick</strong><span>STUDIO</span></div></div>
+<nav aria-label="Разделы">
+<button class="nav current" data-view="create" aria-pressed="true"><svg viewBox="0 0 24 24"><path d="M4 6h16v12H4zM9 9l5 3-5 3z"/></svg>Монтаж</button>
+<button class="nav" data-view="library" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M6 5h15v14H6zM3 8v11m6-10h8m-8 4h6"/></svg>Ролики</button>
+<button class="nav" data-view="channel" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M9 15l6-6m-4 0 2-2a4 4 0 015 5l-2 2m-3 1-2 2a4 4 0 01-5-5l2-2"/></svg>Канал</button>
+</nav>
+<div class="asidefoot"><span id="mode" class="badge">● Локальный режим</span><span>DESKTOP / v0.5.2</span></div></aside>
+<main>
+<header class="top"><div>РАБОЧЕЕ ПРОСТРАНСТВО <span>/</span> <b id="crumb">МОНТАЖ</b></div><p id="deps" role="status">Проверяю компоненты…</p></header>
+<div class="scope">
+<section data-screen="create">
+<div class="hero"><div class="sky" aria-hidden="true"><svg viewBox="0 0 780 280" preserveAspectRatio="xMidYMid slice"><defs><linearGradient id="mist" x2="0" y2="1"><stop stop-color="#a28cf2" stop-opacity=".55"/><stop offset="1" stop-color="#281d55" stop-opacity=".9"/></linearGradient></defs><circle cx="567" cy="130" r="72"/><circle cx="567" cy="130" r="95"/><path d="M0 265 108 236 205 250 317 222 392 224 514 178 578 229 637 206 780 263v17H0z" fill="url(#mist)"/><path d="M0 254H780M0 235H780M0 268H780M465 280l102-51 118 51m-60 0-58-51-37 51m225 0-188-51-170 51"/></svg></div>
+<div class="hero-content"><div class="label">ZYABICK / CUT ROOM</div><h1>Новый монтаж</h1><p>Один исходник. Несколько Shorts.</p></div></div>
+<section class="desk-form"><div class="section-name"><span>01</span><h2>Исходник</h2><button type="button" id="demo" data-lock>Запустить демо</button></div>
+<form id="make">
+<div class="drop" id="drop"><div class="drop-mark" aria-hidden="true">＋</div><div><b id="filename">Выбери видео</b><small>MP4, MKV, MOV · можно перетащить</small></div><button type="button" id="pick" data-lock>Открыть файл</button><input id="video" type="file" accept="video/*,.mkv,.ts" hidden></div>
+<label>Аниме, фильм или сериал<input name="title" placeholder="Название исходника" maxlength="120" required></label>
+<p id="subtitle-status" role="status">Субтитры: выбери видео.</p>
+<label class="check" id="sidecar-row" hidden><input type="checkbox" id="sidecar" data-lock> Использовать SRT рядом с видео</label>
+<details><summary>Параметры монтажа</summary><div class="form"><label>Герои через запятую<input name="entities" maxlength="200"></label><div class="pair"><label>Язык речи<input name="language" placeholder="Авто, либо ru / ja"></label><label>Макс. роликов<input name="limit" type="number" min="1" max="20" value="8"></label></div><div class="pair"><label>Длина, с<input name="seconds" type="number" min="40" max="45" value="44"></label><label>Отбор<select name="sensitivity"><option value="normal">Обычный</option><option value="strict">Строгий</option><option value="broad">Шире</option></select></label></div><label>Как нарезать<select name="edit_style"><option value="continuous">Цельная сцена</option><option value="montage">Монтаж из трёх фрагментов</option></select></label><label>Готовый SRT исходника<input id="srt" data-lock type="file" accept=".srt"></label><label class="check"><input name="crop" type="checkbox"> Обрезать кадр по центру</label><label class="check"><input name="mute" type="checkbox"> Убрать звук (нужен SRT)</label></div></details>
+<div class="submit"><label class="check"><input name="rights" type="checkbox" required> Есть права на видео и звук</label><button type="submit" data-lock class="primary">Собрать Shorts <span aria-hidden="true">↗</span></button></div></form></section>
+</section>
+<section data-screen="library" hidden>
+<div class="page-head"><div class="label">02 / ПРОСМОТР И ВЫПУСК</div><h1>Ролики <span id="count"></span></h1><p>Просмотри, поправь подписи и выбери, что отправить.</p></div>
+<div class="review-title"><label>Монтаж<select id="queues"><option value="">Пока нет серий</option></select></label><button type="button" id="reveal" data-lock hidden>Папка серии ↗</button></div>
+<div id="empty" class="empty">Здесь появятся собранные видео.</div><div id="clips"></div>
+<form id="send" class="sendbar" hidden><label>Для детей<select name="kids" required><option value="">Выбери</option><option value="yes">Да</option><option value="no">Нет</option></select></label><label>Есть синтетические материалы<select name="synthetic" required><option value="">Выбери</option><option value="yes">Да</option><option value="no">Нет</option></select></label><button data-lock class="primary">Загрузить выбранные приватно</button></form>
+</section>
+<section data-screen="channel" hidden>
+<div class="page-head"><div class="label">03 / ПОДКЛЮЧЕНИЕ</div><h1>Канал</h1><p id="channel-status" role="status">Канал не подключён. Монтаж работает без входа.</p></div>
+<div class="desk-form"><h2>YouTube Studio</h2><form id="connect" class="form"><label>Channel ID из Studio<input name="channel_id" placeholder="UC…" required maxlength="24"></label><label>OAuth JSON с твоего ПК<input id="client" type="file" accept=".json" required></label><label class="check"><input name="schedule_access" type="checkbox"> Разрешить планирование выхода из программы</label><button data-lock class="primary">Войти через Google</button></form><p>Инструкция по Google Cloud в README. Выбранные ролики сначала загружаются приватно; дата выхода подтверждается отдельно.</p></div>
+</section>
+</div>
+<footer class="status"><span id="progress" role="status">Готов к работе</span><span id="notification" role="alert"></span></footer>
+</main></div></body></html>

@@ -1,0 +1,453 @@
+"""Single-user, loopback-only local review desk."""
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from contextlib import contextmanager
+from pathlib import Path
+from urllib.parse import urlsplit, parse_qs, unquote
+from datetime import datetime
+from importlib.util import find_spec
+import argparse, hmac, json, os, re, secrets, shutil, stat, subprocess, sys, threading, time, webbrowser
+
+import autocut, episode, studio, batch_upload, schedule_release
+from upload_private import selected_channel
+
+HOME = Path(__file__).resolve().parent
+UI = HOME / 'ui'
+ASSETS = {'/':'index.html','/app.js':'app.js','/style.css':'style.css'}
+EP = re.compile(r'Episode_[0-9]{8}_[0-9]{6}_[0-9a-f]{6}')
+SHORT = re.compile(r'Short_(?:0[1-9]|1[0-9]|20)')
+VID = re.compile(r'[A-Za-z0-9_-]{11}')
+CH = re.compile(r'UC[A-Za-z0-9_-]{22}')
+EXT = frozenset('.mp4 .mkv .mov .avi .m4v .webm .ts .srt .json'.split())
+MEDIA = {'Short_Final.mp4':'video/mp4','Short.srt':'application/x-subrip','YouTube.txt':'text/plain; charset=utf-8',
+         'YouTube.json':'application/json'}
+GB = 1024**3
+MAX_SRT_BYTES = 32*1024**2
+
+def adjacent_srt(video):
+    """Only the direct, unlinked, same-basename SRT next to a chosen video."""
+    candidate = video.with_suffix('.srt')
+    try:
+        info = candidate.lstat()
+    except OSError:
+        return None
+    if stat.S_ISREG(info.st_mode) and 0 < info.st_size <= MAX_SRT_BYTES:
+        return candidate
+    return None
+
+
+def as_str(x, n=300):
+    if not isinstance(x,str) or len(x)>n: raise ValueError('Неверное или слишком длинное текстовое поле.')
+    return x.strip()
+
+def read_json(p):
+    return json.loads(p.read_text(encoding='utf-8-sig'))
+
+def public_error(e):
+    if hasattr(e,'resp'): return f'YouTube API: HTTP {e.resp.status}. Проверь Studio перед повтором.'
+    value=str(e)
+    return value.replace('\x00','')[-1500:] if value else type(e).__name__
+
+class Desk:
+    def __init__(self,root):
+        self.root=Path(root).resolve()
+        self.root.mkdir(parents=True,exist_ok=True)
+        self.inbox=self.root/'.imports'
+        self.inbox.mkdir(exist_ok=True)
+        self.secret=secrets.token_urlsafe(32)
+        self.inputs={}
+        self.native_inputs=set()
+        self.jobs={}
+        self.lock=threading.RLock()
+        self.active=None
+        self.api=None
+        self.channel=None
+        self.can_schedule=False
+        self.recover()
+
+    def recover(self):
+        # Only our import copies; never touch original files.
+        for p in self.inbox.iterdir():
+            if re.fullmatch(r'[0-9a-f]{24}',p.stem) and p.suffix in EXT:
+                if p.is_file() and not p.is_symlink() and (p.suffix=='.json' or time.time()-p.stat().st_mtime>86400):
+                    p.unlink(missing_ok=True)
+        for p in self.root.glob('Episode_*/queue.json'):
+            if not EP.fullmatch(p.parent.name) or p.parent.resolve().parent!=self.root or p.is_symlink():
+                continue
+            try:
+                data=read_json(p)
+                changed=False
+                for row in data['results']:
+                    if row['state']=='rendering':
+                        row.update(state='failed',reason='Программа была закрыта во время монтажа. Запусти обработку ещё раз.')
+                        changed=True
+                if changed:episode.write_json(p,data)
+            except (OSError,ValueError,KeyError,TypeError):
+                continue
+
+    def dep(self):
+        result={}
+        for name in ('ffmpeg','ffprobe'):
+            try:result[name]=bool(autocut.binary(name))
+            except ValueError:result[name]=False
+        result['asr']=find_spec('faster_whisper') is not None
+        result['youtube']=find_spec('googleapiclient') is not None and find_spec('google_auth_oauthlib') is not None
+        return result
+
+    def ep(self,name):
+        if not isinstance(name,str) or not EP.fullmatch(name):raise ValueError('Очередь не найдена.')
+        p=(self.root/name).resolve()
+        if p.parent!=self.root or not (p/'queue.json').is_file():raise ValueError('Очередь не найдена.')
+        return p
+
+    def clip(self,ename,name,ready=True):
+        p=self.ep(ename)
+        if not isinstance(name,str) or not SHORT.fullmatch(name):raise ValueError('Ролик не найден.')
+        q=(p/name).resolve()
+        if q.parent!=p or not q.is_dir():raise ValueError('Ролик не найден.')
+        if ready and not any(x['folder']==name and x['state']=='ready_for_review' for x in read_json(p/'queue.json')['results']):
+            raise ValueError('Этот ролик ещё не готов.')
+        return q
+
+    def state(self):
+        with self.lock:
+            return {'dependencies':self.dep(),'active':self.active,'jobs':self.jobs.copy(),
+                    'queues':[x.name for x in sorted(self.root.glob('Episode_*'),reverse=True) if EP.fullmatch(x.name) and (x/'queue.json').is_file()][:80],
+                    'channel':{'id':self.channel['id'],'title':self.channel['snippet']['title'],'can_schedule':self.can_schedule} if self.channel else None}
+
+    def inspect(self,name):
+        p=self.ep(name)
+        info=read_json(p/'queue.json')
+        for r in info['results']:
+            try:q=self.clip(name,r['folder'],ready=False)
+            except ValueError:continue
+            for filename,key in [('YouTube.json','meta'),('upload-receipt.json','upload'),('publish-receipt.json','schedule')]:
+                fp=q/filename
+                if fp.is_file() and fp.resolve().parent==q:r[key]=read_json(fp)
+            r['pending']=(q/'upload-pending.json').exists()
+        return info
+
+    def import_file(self,stream,length,filename):
+        ext=Path(filename).suffix.lower()
+        if ext not in EXT or not 0<length<=(1024*1024 if ext=='.json' else MAX_SRT_BYTES if ext=='.srt' else 8*GB):
+            raise ValueError('Формат или размер файла не поддерживается.')
+        if length>shutil.disk_usage(self.root).free-64*1024**2:raise ValueError('Недостаточно свободного места.')
+        ident=secrets.token_hex(12)
+        # The source name is never used as a path.
+        path=self.inbox/(ident+ext)
+        try:
+            with path.open('xb') as f:
+                while length:
+                    part=stream.read(min(length,1024**2))
+                    if not part:raise ValueError('Передача не завершена.')
+                    f.write(part);length-=len(part)
+            with self.lock:self.inputs[ident]=(path,Path(filename).name[:210])
+            return ident
+        except BaseException:
+            path.unlink(missing_ok=True)
+            raise
+
+    def new_job(self,label,fn,cleanup=(),keep_on_failure=()):
+        with self.lock:
+            if self.active:raise ValueError('Дождись завершения текущей задачи.')
+            if len(self.jobs)>30:
+                self.jobs.pop(next(iter(self.jobs)))
+            jid=secrets.token_hex(6)
+            self.jobs[jid]={'state':'running','message':label}
+            self.active=jid
+        def update(s):
+            with self.lock:self.jobs[jid]={'state':'running','message':str(s)}
+        def work():
+            done=False
+            try:
+                result=fn(update)
+                final={'state':'done','message':'Готово','result':result}
+                done=True
+            except Exception as e:
+                final={'state':'failed','message':public_error(e)}
+            finally:
+                for item in cleanup:
+                    if not done and item in keep_on_failure:
+                        continue
+                    with self.lock:
+                        value=self.inputs.pop(item,None)
+                        native=item in self.native_inputs
+                        self.native_inputs.discard(item)
+                    if value and not native and value[0].parent==self.inbox:
+                        try:value[0].unlink(missing_ok=True)
+                        except OSError:pass
+            with self.lock:
+                self.jobs[jid]=final;self.active=None
+        threading.Thread(target=work,daemon=True).start()
+        return jid
+
+    def given(self,obj,key,optional=False,allow=None):
+        name=as_str(obj.get(key,''),50)
+        if optional and not name:return '',None
+        with self.lock:value=self.inputs.get(name)
+        if not value or (allow is not None and value[0].suffix.lower() not in allow):
+            raise ValueError('Не приложен нужный файл.')
+        return name,value
+
+    def process(self,b):
+        if b.get('rights') is not True:raise ValueError('Подтверди права на публикацию.')
+        key,src=self.given(b,'video',allow=EXT-{'.srt','.json'})
+        srtkey,srt=self.given(b,'srt',optional=True,allow={'.srt'})
+        subtitle_source='selected' if srt else 'speech'
+        if srt is None and b.get('sidecar') is True:
+            with self.lock:
+                is_native=key in self.native_inputs
+            side=adjacent_srt(src[0]) if is_native else None
+            if side is None:
+                raise ValueError('SRT рядом с видео больше недоступен. Выбери другой SRT или отключи автоматический выбор.')
+            srt=(side,side.name)
+            subtitle_source='adjacent'
+        work=as_str(b.get('title'),120)
+        if not work:raise ValueError('Введи название исходника.')
+        entities=as_str(b.get('entities',''),200);lang=as_str(b.get('language',''),8)
+        mode=b.get('sensitivity','normal')
+        if mode not in ('strict','normal','broad'):raise ValueError('Неверная чувствительность.')
+        try:maximum=int(b.get('limit',8));secs=int(b.get('seconds',44))
+        except (ValueError,TypeError):raise ValueError('Неверное количество или длительность.')
+        if not 1<=maximum<=20 or not 40<=secs<=45:raise ValueError('Максимум 1–20, длина 40–45 секунд.')
+        style=b.get('edit_style','continuous')
+        if style not in ('continuous','montage'):raise ValueError('Неизвестный режим монтажа.')
+        mute=b.get('mute') is True;crop=b.get('crop') is True
+        if mute and srt is None:raise ValueError('Если отключён источник звука, приложи SRT.')
+        dep=self.dep()
+        if not dep['ffmpeg'] or not dep['ffprobe']:raise ValueError('Сначала установи FFmpeg и FFprobe.')
+        if srt is None and not dep['asr']:raise ValueError('Для автоматических субтитров нужны зависимости; можно приложить SRT.')
+        dest=self.root/('Episode_'+datetime.now().strftime('%Y%m%d_%H%M%S_')+secrets.token_hex(3))
+        def workfn(report):
+            if subtitle_source=='adjacent' and adjacent_srt(src[0])!=srt[0]:
+                raise ValueError('SRT рядом с видео недоступен. Выбери другой файл субтитров.')
+            count=episode.process(src[0],dest,work,entities,srt[0] if srt else None,lang,maximum,secs,mode,crop,mute,progress=report,edit_style=style)
+            data=read_json(dest/'queue.json')
+            data['source']=src[1]
+            data['subtitle_source']=subtitle_source
+            episode.write_json(dest/'queue.json',data)
+            return {'episode':dest.name,'count':count,
+                    'partial':sum(row.get('state') in {'failed','needs_subtitles'} for row in data['results'])}
+        return self.new_job('Анализирую видео…',workfn,[x for x in [key,srtkey] if x],
+                            keep_on_failure=(key,) if key in self.native_inputs else ())
+
+    def reveal(self,b):
+        dest=self.ep(b['episode'])
+        if os.name=='nt':
+            os.startfile(dest)
+        else:
+            subprocess.Popen(['open' if sys.platform=='darwin' else 'xdg-open',str(dest)],
+                             stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+
+    def demo(self,b):
+        dest=self.root/('Episode_'+datetime.now().strftime('%Y%m%d_%H%M%S_')+secrets.token_hex(3))
+        def demo_job(report):
+            count=episode.process(HOME/'demo/source.mp4',dest,'Демо · синтетический материал',
+                                  srt=HOME/'demo/source.srt',target=40,maximum=2,width=720,progress=report, demo=True)
+            return {'episode':dest.name,'count':count}
+        return self.new_job('Запускаю демо…',demo_job)
+
+    def edit(self,b):
+        q=self.clip(b['episode'],b['clip'])
+        if any((q/f).exists() for f in ('upload-receipt.json','upload-pending.json')):
+            raise ValueError('Этот ролик уже отправляется или отправлен. Правки делай в YouTube Studio.')
+        if self.active:raise ValueError('Дождись завершения текущей задачи.')
+        title=as_str(b.get('title'),100);description=as_str(b.get('description'),5000)
+        tags=b.get('tags')
+        if not title or len(description.encode('utf-8'))>5000 or not isinstance(tags,list) or len(tags)>60:
+            raise ValueError('Проверь длину названия, описания и тегов.')
+        if '<' in title+description or '>' in title+description:
+            raise ValueError('Убери знаки < и > из названия и описания.')
+        tags=list(dict.fromkeys(as_str(x,80) for x in tags))
+        if any(not x for x in tags) or sum(len(x)+3 for x in tags)>450:raise ValueError('Слишком много тегов.')
+        m=read_json(q/'YouTube.json')
+        m.update(title=title,description=description,tags=tags)
+        episode.write_json(q/'YouTube.json',m)
+        (q/'YouTube.txt').write_text(f"{title}\n\n{description}\n\n"+', '.join(tags),encoding='utf-8')
+
+    def connect(self,b):
+        key,client=self.given(b,'client',allow={'.json'})
+        cid=as_str(b.get('channel_id'),24)
+        if not CH.fullmatch(cid):raise ValueError('Укажи точный Channel ID вида UC… из Studio.')
+        if not self.dep()['youtube']:raise ValueError('Сначала установи зависимости YouTube.')
+        want_schedule=b.get('schedule_access') is True
+        def connect_job(report):
+            report('Войди через Google в открывшейся вкладке.')
+            api=batch_upload.authorize(client[0],schedule_release.FORCE_SSL if want_schedule else batch_upload.SCOPES)
+            try:channel=selected_channel(api,cid)
+            except Exception:
+                api.close();raise
+            with self.lock:
+                if self.api:self.api.close()
+                self.api,self.channel,self.can_schedule=api,channel,want_schedule
+            return {'channel':channel['snippet']['title']}
+        return self.new_job('Открываю Google…',connect_job,[key])
+
+    def upload(self,b):
+        if not self.api or not self.channel:raise ValueError('Сначала подключи канал в Google.')
+        ids=b.get('indexes')
+        if b.get('reviewed') is not True or not isinstance(ids,list) or any(type(x)!=int for x in ids):
+            raise ValueError('Выбери и проверь ролики перед приватной загрузкой.')
+        if type(b.get('kids'))!=bool or type(b.get('synthetic'))!=bool:raise ValueError('Укажи аудиторию и наличие синтетических материалов.')
+        p=self.ep(b['episode'])
+        def run(report):
+            from googleapiclient.http import MediaFileUpload
+            batch=batch_upload.choose(p,ids)
+            channel=selected_channel(self.api,self.channel['id'])
+            for entry in batch:
+                report('Отправляю приватно: '+entry[0].name)
+                batch_upload.upload(self.api,channel,entry,b['kids'],b['synthetic'],MediaFileUpload,progress=report)
+            return {'episode':p.name,'count':len(batch)}
+        return self.new_job('Проверяю очередь…',run)
+
+    def schedule(self,b):
+        if not self.api or not self.channel:raise ValueError('Сначала подключи канал в Google.')
+        if not self.can_schedule:raise ValueError('Выход можно назначить в Studio или заново подключить Google с правом планирования.')
+        q=self.clip(b['episode'],b['clip'])
+        if b.get('reviewed') is not True:raise ValueError('Сначала проверь ролик и ограничения в Studio.')
+        receipt=read_json(q/'upload-receipt.json')
+        if receipt['channel_id']!=self.channel['id'] or receipt['privacy']!='private' or not VID.fullmatch(receipt['video_id']):
+            raise ValueError('Нет подтверждённой приватной загрузки на этот канал.')
+        if (q/'publish-receipt.json').exists():raise ValueError('Дата уже сохранена.')
+        raw=as_str(b.get('date'),40)
+        schedule_release.utc_date(raw)
+        def run(report):
+            report('Проверяю статус ролика в YouTube…')
+            cid=self.channel['id'];vid=receipt['video_id']
+            selected_channel(self.api,cid)
+            v=schedule_release.candidate(self.api,vid,cid)
+            when=schedule_release.utc_date(raw)
+            status=schedule_release.set_schedule(self.api,v,when).get('status',{})
+            got=status.get('publishAt')
+            if status.get('privacyStatus')!='private' or not got or datetime.fromisoformat(got.replace('Z','+00:00'))!=datetime.fromisoformat(when.replace('Z','+00:00')):
+                raise ValueError('API не подтвердил дату. Проверь Studio.')
+            episode.write_json(q/'publish-receipt.json',{'video_id':vid,'publish_at':when})
+            return {'episode':b['episode'],'publish_at':when}
+        return self.new_job('Планирую…',run)
+
+def byte_range(header,size):
+    if not header:return 0,size-1,False
+    m=re.fullmatch(r'bytes=(\d*)-(\d*)',header)
+    if not m or not any(m.groups()):raise ValueError('Неверный Range.')
+    a,b=m.groups()
+    if not a:
+        length=int(b)
+        if length<=0:raise ValueError('Неверный Range.')
+        return max(0,size-length),size-1,True
+    first=int(a);last=min(size-1,int(b)) if b else size-1
+    if first>last:raise ValueError('Неверный Range.')
+    return first,last,True
+
+class Server(ThreadingHTTPServer):
+    daemon_threads=True
+    def __init__(self,desk,port=0):
+        self.desk=desk
+        super().__init__(('127.0.0.1',port),Handler)
+        self.host=f'127.0.0.1:{self.server_address[1]}'
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self,*args):pass
+    def hdr(self,code,kind,length,more=()):
+        self.send_response(code);self.send_header('Content-Type',kind)
+        self.send_header('Content-Length',str(length));self.send_header('Cache-Control','no-store')
+        self.send_header('Referrer-Policy','no-referrer');self.send_header('X-Content-Type-Options','nosniff')
+        self.send_header('X-Frame-Options','DENY')
+        self.send_header('Content-Security-Policy',"default-src 'self'; style-src 'self'; script-src 'self'; frame-ancestors 'none'; base-uri 'none'")
+        for k,v in more:self.send_header(k,v)
+        self.end_headers()
+    def send_json(self,data,code=200):
+        b=json.dumps(data,ensure_ascii=False).encode()
+        self.hdr(code,'application/json; charset=utf-8',len(b))
+        self.wfile.write(b)
+    def check(self,query,mut=False):
+        host=self.server.host
+        if self.headers.get('Host')!=host:raise PermissionError('Неверный адрес.')
+        origin=self.headers.get('Origin')
+        if origin and origin!='http://'+host:raise PermissionError('Неверный источник.')
+        key=self.headers.get('X-Zyabick-Key','')
+        if not mut and not key:key=query.get('key',[''])[0]
+        if not hmac.compare_digest(key.encode(),self.server.desk.secret.encode()):raise PermissionError('Ссылка недействительна. Запусти START.')
+    def send_file(self,path,kind):
+        size=path.stat().st_size
+        try:a,b,part=byte_range(self.headers.get('Range'),size)
+        except ValueError:
+            return self.hdr(416,'text/plain',0,[('Content-Range',f'bytes */{size}')])
+        more=[('Accept-Ranges','bytes')]
+        if part:more.append(('Content-Range',f'bytes {a}-{b}/{size}'))
+        self.hdr(206 if part else 200,kind,b-a+1,more)
+        with path.open('rb') as f:
+            f.seek(a);left=b-a+1
+            while left:
+                c=f.read(min(left,1024**2))
+                if not c:break
+                self.wfile.write(c);left-=len(c)
+    def do_GET(self):
+        try:
+            u=urlsplit(self.path);query=parse_qs(u.query);d=self.server.desk
+            if self.headers.get('Host')!=self.server.host:raise PermissionError('Неверный адрес.')
+            if u.path in ASSETS:
+                path=UI/ASSETS[u.path]
+                return self.send_file(path,{'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8'}[path.suffix])
+            self.check(query)
+            if u.path=='/api/state':return self.send_json(d.state())
+            if u.path=='/api/queue':return self.send_json(d.inspect(query.get('episode',[''])[0]))
+            match=re.fullmatch(r'/media/([^/]+)/([^/]+)/([^/]+)',u.path)
+            if match:
+                ep,clip,name=match.groups()
+                if name not in MEDIA:raise FileNotFoundError('Файл не найден.')
+                path=d.clip(ep,clip)/name
+                if not path.is_file() or path.resolve().parent!=d.clip(ep,clip):raise FileNotFoundError('Файл не найден.')
+                return self.send_file(path,MEDIA[name])
+            raise FileNotFoundError('Страница не найдена.')
+        except (BrokenPipeError,ConnectionResetError):pass
+        except (PermissionError,FileNotFoundError,ValueError,KeyError) as e:self.send_json({'error':public_error(e)},403 if isinstance(e,PermissionError) else 404)
+    def do_POST(self):
+        try:
+            u=urlsplit(self.path);d=self.server.desk
+            self.check({},mut=True)
+            if self.headers.get('Transfer-Encoding'):raise ValueError('Нужен Content-Length.')
+            length=int(self.headers.get('Content-Length',0))
+            if u.path=='/api/import':
+                name=unquote(self.headers.get('X-File-Name',''))
+                return self.send_json({'id':d.import_file(self.rfile,length,name)})
+            if not 0<length<=128*1024:raise ValueError('Неверный размер запроса.')
+            b=json.loads(self.rfile.read(length))
+            if not isinstance(b,dict):raise ValueError('Ожидается объект JSON.')
+            methods={'/api/process':d.process,'/api/demo':d.demo,'/api/reveal':d.reveal,'/api/edit':d.edit,'/api/connect':d.connect,
+                     '/api/upload':d.upload,'/api/schedule':d.schedule}
+            if u.path not in methods:raise FileNotFoundError('Действие не найдено.')
+            return self.send_json({'job':methods[u.path](b)})
+        except (BrokenPipeError,ConnectionResetError):pass
+        except Exception as e:self.send_json({'error':public_error(e)},403 if isinstance(e,PermissionError) else 400)
+
+@contextmanager
+def single_instance(root):
+    root.mkdir(parents=True,exist_ok=True)
+    with (root/'.studio.lock').open('a+b') as f:
+        if not f.tell():f.write(b'.');f.flush()
+        f.seek(0)
+        try:
+            if os.name=='nt':
+                import msvcrt
+                msvcrt.locking(f.fileno(),msvcrt.LK_NBLCK,1)
+            else:
+                import fcntl
+                fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except OSError as e:
+            raise RuntimeError('Zyabick Studio уже запущен для этой папки.') from e
+        yield
+
+def main():
+    p=argparse.ArgumentParser()
+    p.add_argument('--data',type=Path,default=Path.home()/'Zyabick-Exports')
+    p.add_argument('--port',type=int,default=0);p.add_argument('--no-browser',action='store_true')
+    a=p.parse_args()
+    with single_instance(a.data), Server(Desk(a.data),a.port) as s:
+        url=f'http://{s.host}/#{s.desk.secret}'
+        print('Zyabick Studio · '+url,flush=True)
+        print('Оставь окно открытым, пока работаешь.',flush=True)
+        if not a.no_browser:webbrowser.open(url)
+        try:s.serve_forever()
+        except KeyboardInterrupt:pass
+if __name__=='__main__':
+    try:main()
+    except RuntimeError as e:raise SystemExit(str(e))
