@@ -2,6 +2,7 @@ import argparse
 import csv
 import json
 import math
+import os
 from pathlib import Path
 import re
 import shutil
@@ -16,6 +17,10 @@ FPS = 2
 
 
 def binary(name):
+    # The Android app starts FFmpeg from its own native library folder.
+    given = os.environ.get('ZYABICK_' + name.upper())
+    if given and Path(given).is_file():
+        return given
     for folder in (BASE / 'bin', BASE):
         for suffix in ('.exe', ''):
             path = folder / (name + suffix)

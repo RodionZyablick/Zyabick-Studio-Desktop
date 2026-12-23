@@ -4,6 +4,20 @@ let key=location.hash.slice(1);
 if(key){sessionStorage.setItem("zykey",key);history.replaceState(null,"","/");}
 else key=sessionStorage.getItem("zykey")||"";
 let selected="",queueData=null,busy=false,chosen=new Set(),dirty=new Set(),localVideo=null,watching=false,canSchedule=false,nativeVideo=null;
+// Set by the Android app; undefined in the desktop window and in a browser.
+const android=window.ZyabickAndroid,androidCalls=new Map();
+let androidCall=0;
+function onPhone(method,...args){return new Promise((resolve,reject)=>{const id=String(++androidCall);androidCalls.set(id,{resolve,reject});android[method](id,...args);});}
+if(android){
+ window.zyabickAndroid={
+  reply(id,ok,value){const c=androidCalls.get(id);androidCalls.delete(id);if(c)ok?c.resolve(value):c.reject(Error(value));},
+  progress(text){$("#progress").textContent=text;}
+ };
+ document.documentElement.classList.add("android");
+ $("#make details").open=true;
+ $("#drop small").textContent="MP4, MKV, MOV · копируется в приложение на время монтажа";
+ $("#reveal").textContent="Сохранить все в галерею";
+}
 const tabNames={create:"МОНТАЖ",library:"РОЛИКИ",channel:"КАНАЛ"};
 function view(name){
  if(!(name in tabNames))return;
@@ -32,8 +46,9 @@ async function refresh(){
  if(!d.ffmpeg||!d.ffprobe)missing.push("FFmpeg / FFprobe");
  if(!d.asr)missing.push("распознавание речи — можно использовать SRT");
  if(!d.youtube)missing.push("Google API — нужен только для загрузки");
- $("#deps").textContent=missing.length?"Не установлено: "+missing.join(" · "):"✓ Монтаж, распознавание и YouTube готовы к подключению";
- $("#deps").className=missing.length?"warning":"okay";
+ if(android)$("#deps").textContent=d.ffmpeg&&d.ffprobe?"✓ Монтаж готов · субтитры из файла SRT":"FFmpeg не запускается на этом телефоне";
+ else $("#deps").textContent=missing.length?"Не установлено: "+missing.join(" · "):"✓ Монтаж, распознавание и YouTube готовы к подключению";
+ $("#deps").className=(android?!d.ffmpeg||!d.ffprobe:missing.length)?"warning":"okay";
  $("#channel-status").textContent=data.channel?`✓ Подключён: ${data.channel.title}`:"Канал не подключён. Монтаж работает без входа.";
  canSchedule=!!data.channel?.can_schedule;
  $("#mode").textContent=data.channel?"● Канал подключён":"● Локальный режим";
@@ -100,7 +115,7 @@ async function showQueue(){
  const sources={selected:"SRT вручную",adjacent:"SRT рядом с видео",speech:"распознавание речи"};
  $("#count").textContent=(queueData.results.length?"· "+queueData.results.length:"")+(sources[queueData.subtitle_source]?" · "+sources[queueData.subtitle_source]:"");
  const live=queueData.privacy==="local_only";
- $("#send").hidden=!live||!queueData.results.some(x=>x.state==="ready_for_review"&&!x.upload&&!x.pending);
+ $("#send").hidden=!!android||!live||!queueData.results.some(x=>x.state==="ready_for_review"&&!x.upload&&!x.pending);
  for(const r of queueData.results){
   const card=node("article",null,"clip"),top=node("div",null,"top");
   top.append(node("h3",r.meta?.title||r.folder),node("span",r.pending?"Нужно сверить Studio":r.upload?"Приватная загрузка":okText[r.state]||r.state,"chip"));card.append(top);
@@ -117,11 +132,17 @@ async function showQueue(){
   variants.onchange=()=>{if(variants.value){title.value=variants.value;dirty.add(r.folder);}};
   const actions=node("div",null,"actions");
   actions.append(link(media("Short.srt",r.folder),"Субтитры SRT ↗"),link(media("YouTube.json",r.folder),"Метаданные JSON ↗"));
+  if(android){
+    const save=btn("Сохранить в галерею"),share=btn("Поделиться");
+    save.onclick=wrap(async()=>{await onPhone("saveClip",selected,r.folder);status("Сохранено в галерею: Movies/Zyabick.");});
+    share.onclick=wrap(()=>onPhone("shareClip",selected,r.folder));
+    actions.prepend(save,share);
+  }
   if(!r.pending&&!r.upload){
     const save=btn("Сохранить правки");save.type="submit";actions.prepend(save);
     const check=node("input");check.type="checkbox";check.checked=chosen.has(r.folder);
     check.onchange=()=>{if(check.checked)chosen.add(r.folder);else chosen.delete(r.folder);};
-    const c=label("Выбрать для приватной загрузки",check);c.className="check";if(live)actions.append(c);
+    const c=label("Выбрать для приватной загрузки",check);c.className="check";if(live&&!android)actions.append(c);
     form.oninput=e=>{if([title,desc,tags].includes(e.target))dirty.add(r.folder);};
     form.onsubmit=wrap(async()=>{
       await api("/api/edit",{episode:selected,clip:r.folder,title:title.value,description:desc.value,tags:tags.value.split(",").map(x=>x.trim()).filter(Boolean)});
@@ -140,7 +161,7 @@ function subtitleStatus(){
  $("#sidecar-row").hidden=!nativeVideo?.sidecar||!!file;
  $("#subtitle-status").textContent=file?"Субтитры: "+file.name+" (вручную)"
     :nativeVideo?.sidecar&&sidecar.checked?"Субтитры рядом с видео: "+nativeVideo.sidecar
-    :nativeVideo||localVideo?"Субтитры: распознавание речи или SRT вручную."
+    :nativeVideo||localVideo?(android?"Субтитры: выбери готовый SRT ниже.":"Субтитры: распознавание речи или SRT вручную.")
     :"Субтитры: выбери видео.";
 }
 function changeSource(clear){
@@ -162,17 +183,37 @@ function setFilename(fileName){
 function name(){const f=uploader.files[0], hadSource=!!(nativeVideo||localVideo);nativeVideo=null;localVideo=f||null;setFilename(f?.name);changeSource(hadSource);}
 
 $("#pick").onclick=async()=>{
+ if(android)return pickOnPhone();
  try{
   if(!window.pywebview?.api?.pick_video){uploader.click();return;}
   const pick=await window.pywebview.api.pick_video(key);
   if(pick){const hadSource=!!(nativeVideo||localVideo);nativeVideo=pick;localVideo=null;uploader.value="";setFilename(pick.name);changeSource(hadSource);}
  }catch(e){status(e.message||String(e),true);}
 };
+async function pickOnPhone(){
+ if(busy)return;
+ locks(true);status("");
+ try{
+  const pick=await onPhone("pickVideo");
+  if(pick){const hadSource=!!nativeVideo;nativeVideo=pick;setFilename(pick.name);changeSource(hadSource);$("#progress").textContent="Видео готово к монтажу";}
+ }catch(e){
+  // The previous copy is dropped when a new one starts.
+  nativeVideo=null;setFilename("");changeSource(false);
+  status(e.message,true);$("#progress").textContent="Проверь сообщение об ошибке.";
+ }finally{locks(false);}
+}
 uploader.onchange=name;
 drop.ondragover=e=>{e.preventDefault();drop.classList.add("over");};
 drop.ondragleave=()=>drop.classList.remove("over");
 drop.ondrop=e=>{e.preventDefault();drop.classList.remove("over");if(!busy&&e.dataTransfer.files.length){uploader.files=e.dataTransfer.files;name();}};
-$("#reveal").onclick=wrap(async()=>{await api("/api/reveal",{episode:selected});status("Папка открывается.");});
+$("#reveal").onclick=wrap(async()=>{
+ if(android){
+  const ready=queueData.results.filter(x=>x.state==="ready_for_review");
+  if(!ready.length)throw Error("В этой серии нет готовых роликов.");
+  for(const [i,r] of ready.entries()){$("#progress").textContent=`Сохраняю ${i+1} из ${ready.length}`;await onPhone("saveClip",selected,r.folder);}
+  $("#progress").textContent="Готов к работе";status(`Сохранено в галерею: ${ready.length}. Папка Movies/Zyabick.`);return;
+ }
+ await api("/api/reveal",{episode:selected});status("Папка открывается.");});
 $("#demo").onclick=wrap(async()=>{
  if(dirty.size)throw Error("Сначала сохрани правки.");
  const r=await api("/api/demo",{});await waitJob(r.job);
@@ -181,7 +222,7 @@ $("#make").onsubmit=wrap(async e=>{
  const form=new FormData(e.target),file=localVideo||uploader.files[0],srt=srtInput.files[0],useSidecar=!!(nativeVideo?.sidecar&&sidecar.checked&&!srt);
  if(!file&&!nativeVideo)throw Error("Укажи видео.");
  const d=await api("/api/state");if(!d.dependencies.ffmpeg||!d.dependencies.ffprobe)throw Error("Сначала установи FFmpeg / FFprobe. Инструкция в README.");
- if(!srt&&!useSidecar&&!d.dependencies.asr)throw Error("Нужен SRT или автоматическое распознавание. Для распознавания запусти ENABLE-EXTRAS.cmd.");
+ if(!srt&&!useSidecar&&!d.dependencies.asr)throw Error(android?"Выбери файл SRT с субтитрами: распознавания речи в версии для Android нет.":"Нужен SRT или автоматическое распознавание. Для распознавания запусти ENABLE-EXTRAS.cmd.");
  if(form.has("mute")&&!srt&&!useSidecar)throw Error("При отключении звука приложи SRT.");
  if(dirty.size)throw Error("Сначала сохрани правки в открытой очереди.");
  const videoId=nativeVideo?.id||await pickFile(file),srtId=await pickFile(srt);

@@ -1,0 +1,331 @@
+package com.zyabick.studio;
+
+import android.Manifest;
+import android.annotation.SuppressLint;
+import android.app.Activity;
+import android.content.ActivityNotFoundException;
+import android.content.ClipData;
+import android.content.ContentResolver;
+import android.content.ContentValues;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.database.Cursor;
+import android.graphics.Color;
+import android.graphics.Insets;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Environment;
+import android.os.ParcelFileDescriptor;
+import android.provider.MediaStore;
+import android.provider.OpenableColumns;
+import android.view.Gravity;
+import android.view.View;
+import android.view.WindowInsets;
+import android.webkit.JavascriptInterface;
+import android.webkit.RenderProcessGoneDetail;
+import android.webkit.ValueCallback;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
+import android.widget.TextView;
+import android.window.OnBackInvokedCallback;
+import android.window.OnBackInvokedDispatcher;
+
+import androidx.core.content.FileProvider;
+
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.io.File;
+import java.io.FileNotFoundException;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.nio.file.Files;
+import java.util.List;
+
+/** One WebView with the same interface as the desktop window. */
+public final class MainActivity extends Activity {
+    private static final int PICK_VIDEO = 1, PICK_FORM_FILE = 2, NOTIFICATIONS = 3;
+    private FrameLayout root;
+    private TextView message;
+    private WebView web;
+    private Uri home;
+    private String pickCall;
+    private ValueCallback<Uri[]> formFile;
+    private View fullscreen;
+    private WebChromeClient.CustomViewCallback fullscreenDone;
+    private Object backCallback;
+
+    @Override
+    protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        root = new FrameLayout(this);
+        root.setBackgroundColor(getColor(R.color.base));
+        root.setOnApplyWindowInsetsListener((view, insets) -> {
+            if (Build.VERSION.SDK_INT >= 30) {
+                Insets i = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
+                view.setPadding(i.left, i.top, i.right, i.bottom);
+                return WindowInsets.CONSUMED;
+            }
+            return view.onApplyWindowInsets(insets);
+        });
+        message = new TextView(this);
+        message.setTextColor(Color.WHITE);
+        message.setGravity(Gravity.CENTER);
+        message.setPadding(48, 48, 48, 48);
+        message.setText("Запускаю студию…");
+        root.addView(message, new FrameLayout.LayoutParams(-1, -1));
+        setContentView(root);
+        Engine.attach(this);
+        Engine.start(this, (url, error) -> {
+            if (isDestroyed()) return;
+            if (error != null) message.setText("Не удалось запустить студию.\n\n" + error);
+            else open(url);
+        });
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private void open(String url) {
+        home = Uri.parse(url);
+        web = new WebView(this);
+        web.setBackgroundColor(getColor(R.color.base));
+        web.getSettings().setJavaScriptEnabled(true);
+        web.getSettings().setDomStorageEnabled(true);
+        web.getSettings().setAllowFileAccess(false);
+        web.setWebViewClient(new Pages());
+        web.setWebChromeClient(new Dialogs());
+        // Only the app's own page is ever loaded here: Pages sends every other address to the browser.
+        web.addJavascriptInterface(new Bridge(), "ZyabickAndroid");
+        web.loadUrl(url);
+        root.addView(web, new FrameLayout.LayoutParams(-1, -1));
+        root.removeView(message);
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (web != null) {
+            root.removeView(web);
+            web.destroy();
+            web = null;
+        }
+        super.onDestroy();
+    }
+
+    void askForNotifications() {
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, NOTIFICATIONS);
+    }
+
+    void showProgress(String text) {
+        script("window.zyabickAndroid.progress(" + JSONObject.quote(text) + ")");
+    }
+
+    private void script(String code) {
+        if (web != null) web.evaluateJavascript(code, null);
+    }
+
+    /** Settles the promise that the page made for this call. */
+    private void reply(String call, String json, String error) {
+        script("window.zyabickAndroid.reply(" + JSONObject.quote(call) + "," + (error == null) + ","
+                + (error == null ? json : JSONObject.quote(error)) + ")");
+    }
+
+    private void choose(int request, String type) {
+        startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(type), request);
+    }
+
+    @Override
+    protected void onActivityResult(int request, int result, Intent data) {
+        Uri uri = result == RESULT_OK && data != null ? data.getData() : null;
+        if (request == PICK_FORM_FILE && formFile != null) {
+            formFile.onReceiveValue(uri == null ? null : new Uri[]{uri});
+            formFile = null;
+        } else if (request == PICK_VIDEO && pickCall != null) {
+            String call = pickCall;
+            pickCall = null;
+            if (uri == null) reply(call, "null", null);
+            else Engine.run(() -> importVideo(uri), (value, error) -> reply(call, value, error));
+        }
+    }
+
+    private String importVideo(Uri uri) throws IOException {
+        ContentResolver resolver = getContentResolver();
+        String name = "video";
+        try (Cursor c = resolver.query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (c != null && c.moveToFirst() && c.getString(0) != null) name = c.getString(0);
+        }
+        String type = resolver.getType(uri);
+        ParcelFileDescriptor file = resolver.openFileDescriptor(uri, "r");
+        if (file == null) throw new FileNotFoundException("Файл недоступен.");
+        long size = file.getStatSize();
+        return Engine.call("pick", file.detachFd(), size, name, type == null ? "" : type);
+    }
+
+    private String saveToGallery(String episode, String clip) throws IOException, JSONException {
+        JSONObject info = new JSONObject(Engine.call("clip_file", episode, clip, "Short_Final.mp4"));
+        String title = info.getString("title").replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]", " ").replaceAll("\\s+", " ").trim();
+        ContentValues values = new ContentValues();
+        values.put(MediaStore.Video.Media.DISPLAY_NAME, (title.isEmpty() ? clip : title) + ".mp4");
+        values.put(MediaStore.Video.Media.MIME_TYPE, "video/mp4");
+        values.put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/Zyabick");
+        values.put(MediaStore.Video.Media.IS_PENDING, 1);
+        ContentResolver resolver = getContentResolver();
+        Uri target = resolver.insert(MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values);
+        if (target == null) throw new IOException("Галерея недоступна.");
+        try {
+            try (OutputStream out = resolver.openOutputStream(target)) {
+                Files.copy(new File(info.getString("path")).toPath(), out);
+            }
+            values.clear();
+            values.put(MediaStore.Video.Media.IS_PENDING, 0);
+            resolver.update(target, values, null, null);
+        } catch (IOException | RuntimeException e) {
+            resolver.delete(target, null, null);
+            throw e;
+        }
+        return "true";
+    }
+
+    private void share(String call, String episode, String clip, String name) {
+        Engine.run(() -> Engine.call("clip_file", episode, clip, name), (value, error) -> {
+            if (error == null) {
+                try {
+                    JSONObject info = new JSONObject(value);
+                    Uri file = FileProvider.getUriForFile(this, getPackageName() + ".files", new File(info.getString("path")));
+                    Intent send = new Intent(Intent.ACTION_SEND).setType(info.getString("type"))
+                            .putExtra(Intent.EXTRA_STREAM, file).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    if (name.endsWith(".mp4"))
+                        send.putExtra(Intent.EXTRA_SUBJECT, info.getString("title"))
+                                .putExtra(Intent.EXTRA_TEXT, info.getString("description"));
+                    send.setClipData(ClipData.newRawUri(null, file));
+                    startActivity(Intent.createChooser(send, null));
+                } catch (JSONException | RuntimeException e) {
+                    error = String.valueOf(e.getMessage());
+                }
+            }
+            if (call != null) reply(call, "true", error);
+            else if (error != null) script("status(" + JSONObject.quote(error) + ",true)");
+        });
+    }
+
+    private void leaveFullscreen() {
+        if (fullscreen == null) return;
+        root.removeView(fullscreen);
+        fullscreen = null;
+        web.setVisibility(View.VISIBLE);
+        fullscreenDone.onCustomViewHidden();
+        if (Build.VERSION.SDK_INT >= 33 && backCallback != null) {
+            getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback((OnBackInvokedCallback) backCallback);
+            backCallback = null;
+        }
+    }
+
+    @Override
+    @SuppressLint("GestureBackNavigation") // Android 12 and older; newer versions use backCallback.
+    public void onBackPressed() {
+        if (fullscreen != null) leaveFullscreen();
+        else moveTaskToBack(true);
+    }
+
+    /** Methods for ui/app.js. They arrive on a WebView thread. */
+    @SuppressWarnings("unused")
+    private final class Bridge {
+        @JavascriptInterface
+        public void pickVideo(String call) {
+            runOnUiThread(() -> {
+                pickCall = call;
+                try {
+                    choose(PICK_VIDEO, "video/*");
+                } catch (ActivityNotFoundException e) {
+                    pickCall = null;
+                    reply(call, null, "На телефоне нет приложения для выбора файлов.");
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void saveClip(String call, String episode, String clip) {
+            Engine.run(() -> saveToGallery(episode, clip), (value, error) -> reply(call, value, error));
+        }
+
+        @JavascriptInterface
+        public void shareClip(String call, String episode, String clip) {
+            share(call, episode, clip, "Short_Final.mp4");
+        }
+    }
+
+    private final class Pages extends WebViewClient {
+        @Override
+        public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+            Uri uri = request.getUrl();
+            if (home.getAuthority().equals(uri.getAuthority())) {
+                List<String> path = uri.getPathSegments();
+                // Subtitles and metadata: the desktop opens a tab, a phone needs the share sheet.
+                if (path.size() == 4 && path.get(0).equals("media")) {
+                    share(null, path.get(1), path.get(2), path.get(3));
+                    return true;
+                }
+                return false;
+            }
+            if ("https".equals(uri.getScheme())) {
+                try {
+                    startActivity(new Intent(Intent.ACTION_VIEW, uri));
+                } catch (ActivityNotFoundException ignored) {
+                    script("status('Нет браузера для этой ссылки.',true)");
+                }
+            }
+            return true;
+        }
+
+        @Override
+        public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+            // Low memory can stop the page, not the export: open the page again.
+            root.removeView(view);
+            view.destroy();
+            web = null;
+            open(home.toString());
+            return true;
+        }
+    }
+
+    private final class Dialogs extends WebChromeClient {
+        @Override
+        public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
+            if (formFile != null) formFile.onReceiveValue(null);
+            formFile = callback;
+            try {
+                // Android has no MIME type for .srt, so the picker must show every file.
+                choose(PICK_FORM_FILE, "*/*");
+            } catch (ActivityNotFoundException e) {
+                formFile = null;
+                return false;
+            }
+            return true;
+        }
+
+        @Override
+        public void onShowCustomView(View view, CustomViewCallback callback) {
+            if (fullscreen != null) {
+                callback.onCustomViewHidden();
+                return;
+            }
+            fullscreen = view;
+            fullscreenDone = callback;
+            web.setVisibility(View.INVISIBLE);
+            root.addView(view, new FrameLayout.LayoutParams(-1, -1));
+            if (Build.VERSION.SDK_INT >= 33) {
+                OnBackInvokedCallback leave = MainActivity.this::leaveFullscreen;
+                backCallback = leave;
+                getOnBackInvokedDispatcher().registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, leave);
+            }
+        }
+
+        @Override
+        public void onHideCustomView() {
+            leaveFullscreen();
+        }
+    }
+}

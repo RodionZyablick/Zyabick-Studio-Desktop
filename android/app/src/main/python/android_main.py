@@ -1,0 +1,152 @@
+"""Android host for the same local engine the desktop window uses."""
+import json
+import os
+from pathlib import Path
+import shutil
+import threading
+import zipfile
+
+import app
+import autocut
+
+# Some file providers return a name without an extension.
+MIME_EXT = {'video/mp4': '.mp4', 'video/x-matroska': '.mkv', 'video/quicktime': '.mov', 'video/webm': '.webm',
+            'video/x-msvideo': '.avi', 'video/avi': '.avi', 'video/mp2t': '.ts', 'video/x-m4v': '.m4v'}
+VIDEO = app.EXT - {'.srt', '.json'}
+FONTS = """<?xml version="1.0"?>
+<!DOCTYPE fontconfig SYSTEM "fonts.dtd">
+<fontconfig>
+  <dir>/system/fonts</dir>
+  <cachedir>{cache}</cachedir>
+  <alias binding="same"><family>Arial</family><prefer><family>Roboto</family></prefer></alias>
+</fontconfig>
+"""
+
+
+def prepare_ffmpeg(native, files, cache, stamp):
+    """Unpack FFmpeg's shared libraries once per installed APK and point the engine to it."""
+    native, files, cache = Path(native), Path(files), Path(cache)
+    libraries = files / 'ffmpeg-libs'
+    marker = libraries / '.complete'
+    if not marker.is_file() or marker.read_text() != stamp:
+        shutil.rmtree(libraries, ignore_errors=True)
+        libraries.mkdir(parents=True)
+        with zipfile.ZipFile(native / 'libffdeps.so') as z:
+            z.extractall(libraries)
+        marker.write_text(stamp)
+    fonts = files / 'fonts.conf'
+    fonts.write_text(FONTS.format(cache=cache / 'fontconfig'), encoding='utf-8')
+    os.environ.update(ZYABICK_FFMPEG=str(native / 'libffmpeg.so'), ZYABICK_FFPROBE=str(native / 'libffprobe.so'),
+                      LD_LIBRARY_PATH=str(libraries), FONTCONFIG_FILE=str(fonts), TMPDIR=str(cache))
+
+
+def check_ffmpeg():
+    """Fail at start with the real reason; later it would look like a damaged video."""
+    for name in ('ffmpeg', 'ffprobe'):
+        try:
+            autocut.run([autocut.binary(name), '-v', 'error', '-version'])
+        except (OSError, RuntimeError) as exc:
+            raise ValueError(f'{name} не запускается на этом телефоне: {exc}') from exc
+
+
+class Progress:
+    """File reader that reports whole percents while a picked video is copied."""
+    def __init__(self, stream, size, report):
+        self.stream, self.size, self.report = stream, size, report
+        self.done, self.shown = 0, -1
+
+    def read(self, n):
+        part = self.stream.read(n)
+        self.done += len(part)
+        percent = self.done * 100 // self.size
+        if percent != self.shown:
+            self.shown = percent
+            self.report(percent)
+        return part
+
+
+class AndroidDesk(app.Desk):
+    def __init__(self, root, host):
+        self.host = host
+        self.picked = None
+        super().__init__(root)
+        # The process has just started, so no import from an earlier run can be in use.
+        for p in self.inbox.iterdir():
+            if p.is_file():
+                p.unlink(missing_ok=True)
+
+    def dep(self):
+        # Speech recognition and the Google libraries are not part of the APK.
+        return {**super().dep(), 'asr': False, 'youtube': False}
+
+    def new_job(self, label, fn, cleanup=(), keep_on_failure=()):
+        def work(report):
+            def tell(message):
+                report(message)
+                self.host.jobProgress(str(message))
+            count = None
+            self.host.jobStarted(label)
+            try:
+                result = fn(tell)
+                count = result.get('count')
+                return result
+            finally:
+                self.host.jobFinished(-1 if count is None else count)
+        # A picked video is a private copy: keep it for a retry, delete it after success.
+        keep = tuple(keep_on_failure) + tuple(x for x in cleanup if x == self.picked)
+        return super().new_job(label, work, cleanup, keep)
+
+    def reveal(self, b):
+        raise ValueError('На Android сохраняй ролики в галерею.')
+
+    def pick(self, fd, size, name, mime):
+        """Copy the video behind an open file descriptor into the app and register it."""
+        with os.fdopen(fd, 'rb') as stream:
+            size = size if size > 0 else os.fstat(stream.fileno()).st_size
+            if size <= 0:
+                raise ValueError('Не удалось узнать размер файла. Сначала скачай видео на телефон.')
+            if Path(name).suffix.lower() not in VIDEO:
+                name += MIME_EXT.get(mime, '')
+            if Path(name).suffix.lower() not in VIDEO:
+                raise ValueError('Этот формат не поддерживается.')
+            with self.lock:
+                if self.active:
+                    raise ValueError('Дождись завершения текущей задачи.')
+                old = self.inputs.pop(self.picked, None)
+                self.picked = None
+            if old:
+                old[0].unlink(missing_ok=True)
+            ident = self.import_file(Progress(stream, size, self.host.copyProgress), size, name)
+        self.picked = ident
+        return {'id': ident, 'name': self.inputs[ident][1], 'sidecar': None}
+
+
+_server = None
+
+
+def start(native, files, cache, stamp, host):
+    """Start the loopback server once per process and return the address for the WebView."""
+    global _server
+    if _server is None:
+        prepare_ffmpeg(native, files, cache, stamp)
+        check_ffmpeg()
+        _server = app.Server(AndroidDesk(Path(files) / 'Zyabick-Exports', host))
+        threading.Thread(target=_server.serve_forever, daemon=True).start()
+    return f'http://{_server.host}/#{_server.desk.secret}'
+
+
+def pick(fd, size, name, mime):
+    return json.dumps(_server.desk.pick(fd, size, name, mime), ensure_ascii=False)
+
+
+def clip_file(episode, clip, name):
+    """Checked path and texts of one finished clip, for the gallery and the share sheet."""
+    if name not in app.MEDIA:
+        raise ValueError('Файл не найден.')
+    folder = _server.desk.clip(episode, clip)
+    path = folder / name
+    if not path.is_file():
+        raise ValueError('Файл не найден.')
+    meta = app.read_json(folder / 'YouTube.json')
+    return json.dumps({'path': str(path), 'type': app.MEDIA[name].split(';')[0], 'title': meta['title'],
+                       'description': meta['description']}, ensure_ascii=False)
