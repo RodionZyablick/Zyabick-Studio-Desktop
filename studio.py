@@ -1,10 +1,11 @@
 """Local Zyablick Shorts packaging. No network publishing."""
 import csv
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 from pathlib import Path
 import queue
 import re
+import struct
 import threading
 from datetime import datetime
 import autocut
@@ -14,6 +15,7 @@ class Cue:
     start: float
     end: float
     words: str
+    marks: tuple = ()  # (start, end, word) when the time of every word is known
 
 STAMP = re.compile(r"(\d+):(\d{2}):(\d{2})[,.](\d{3})")
 def read_srt(path):
@@ -50,7 +52,13 @@ def remap(cues, segments):
     for start,end in segments:
         for c in cues:
             left,right = max(start,c.start), min(end,c.end)
-            if right-left >= .15:
+            if right-left >= .15 and c.marks:
+                # A cut inside a line keeps only the words that are really heard.
+                shift = position-start
+                kept = tuple((max(a,left)+shift,min(b,right)+shift,w) for a,b,w in c.marks if left <= (a+b)/2 <= right)
+                if kept:
+                    result.append(Cue(kept[0][0],kept[-1][1],' '.join(w for _,_,w in kept),kept))
+            elif right-left >= .15:
                 result.append(Cue(position+left-start,position+right-start,c.words))
         position += end-start
     return result
@@ -69,7 +77,7 @@ def transcribe(video, model, lang):
             g=words[i:i+4]
             text=' '.join(w.word.strip() for w in g if w.word.strip())
             if g[-1].end > g[0].start and text:
-                result.append(Cue(g[0].start,g[-1].end,text))
+                result.append(Cue(g[0].start,g[-1].end,text,tuple((w.start,w.end,w.word.strip()) for w in g if w.word.strip())))
     return result
 
 def chunk(cues, max_chars=30):
@@ -125,6 +133,93 @@ def caption_files(folder, cues):
     (folder/'Short.srt').write_text(''.join(srt),encoding='utf-8')
     (folder/'Short.ass').write_text(''.join(ass),encoding='utf-8')
 
+def spoken(cues):
+    """Give every line word times. SRT has none, so share the line by word length."""
+    result=[]
+    for c in cues:
+        if not c.marks and c.words.split():
+            words=c.words.split();total=sum(len(w)+1 for w in words);at=c.start;marks=[]
+            for w in words:
+                end=at+(c.end-c.start)*(len(w)+1)/total
+                marks.append((at,end,w));at=end
+            c=replace(c,marks=tuple(marks))
+        result.append(c)
+    return result
+
+def phrases(cues,most=3,max_chars=24):
+    """Groups of one to three spoken words, without punctuation."""
+    result=[]
+    for c in cues:
+        words=[]
+        for a,b,w in c.marks:
+            w=re.sub(r"[^\w*%+'’-]",'',w).strip("-_'’")
+            if w:words.append((a,b,w))
+        group=[]
+        for x in words:
+            if group and (len(group)==most or len(' '.join(w for *_,w in group+[x]))>max_chars):
+                result.append(group);group=[]
+            group.append(x)
+        if group:result.append(group)
+    return result
+
+KARAOKE_HEADER="""[Script Info]
+ScriptType: v4.00+
+PlayResX: 1080
+PlayResY: {height}
+WrapStyle: 2
+ScaledBorderAndShadow: yes
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Zyablick,{font},{size},&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,{bold},0,0,0,{stretch},100,1,0,1,2.5,1,2,20,20,{margin},1
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+"""
+def karaoke_files(folder,cues,height=1080,accent='#FFF000',font=None):
+    """Channel captions: capitals, up to three words, the spoken word in the accent colour."""
+    accent='&H00'+accent[5:7]+accent[3:5]+accent[1:3]+'&'
+    family,bold=font or ('Arial',True)
+    # Arial is widened to the proportions of the channel's lettering; an own font stays as drawn.
+    size=50;stretch=100 if font else 122
+    srt=[];ass=[KARAOKE_HEADER.format(height=height,font=family,size=size,bold=-1 if bold else 0,stretch=stretch,margin=round(height*.126))]
+    for n,group in enumerate(phrases(spoken(cues)),1):
+        words=[w.upper() for *_,w in group]
+        srt.append(f"{n}\n{timefmt(group[0][0])} --> {timefmt(group[-1][1])}\n{' '.join(w for *_,w in group)}\n\n")
+        # Long groups get narrower letters instead of leaving the frame.
+        wide=len(' '.join(words));fit=rf'{{\fscx{round(stretch*25/wide)}}}' if wide>25 else ''
+        for i,(a,b,_) in enumerate(group):
+            end=group[i+1][0] if i+1<len(group) else b
+            if timefmt(a,True)==timefmt(end,True):continue
+            line=' '.join((rf'{{\1c{accent}}}{w}{{\1c&H00FFFFFF&}}' if j==i else w) for j,w in enumerate(words))
+            ass.append(f'Dialogue: 0,{timefmt(a,True)},{timefmt(end,True)},Zyablick,,0,0,0,,{fit}{line}\n')
+    (folder/'Short.srt').write_text(''.join(srt),encoding='utf-8')
+    (folder/'Short.ass').write_text(''.join(ass),encoding='utf-8')
+
+def font_family(path):
+    """(family, is bold) from the name table of a TTF or OTF file."""
+    data=Path(path).read_bytes()
+    tables={data[o:o+4]:struct.unpack_from('>II',data,o+8) for o in range(12,12+16*struct.unpack_from('>H',data,4)[0],16)}
+    base,_=tables[b'name'];_,count,strings=struct.unpack_from('>HHH',data,base)
+    names={}
+    for i in range(count):
+        platform,_,lang,name,length,offset=struct.unpack_from('>6H',data,base+6+12*i)
+        if platform==3 and name in (1,2) and (lang==0x409 or name not in names):
+            start=base+strings+offset
+            names[name]=data[start:start+length].decode('utf-16-be')
+    return names[1],'bold' in names.get(2,'').lower()
+
+def own_font(folder=Path(__file__).resolve().parent/'fonts'):
+    """The first font that the user put into the fonts folder, or None."""
+    for path in sorted(Path(folder).glob('*')):
+        if path.suffix.lower() in ('.ttf','.otf'):
+            try:return path,font_family(path)
+            except (KeyError,struct.error,UnicodeDecodeError,OSError):continue
+    return None
+
+def write_texts(folder,meta):
+    (folder/'YouTube.json').write_text(json.dumps(meta,ensure_ascii=False,indent=2),encoding='utf-8')
+    (folder/'YouTube.txt').write_text('ЗАГОЛОВКИ НА ВЫБОР\n'+'\n'.join(meta['title_candidates'])+'\n\nОПИСАНИЕ\n'+meta['description']+'\n\nТЕГИ\n'+', '.join(meta['tags'])+'\n',encoding='utf-8')
+    return meta
+
 def clean(s):
     return ' '.join(s.replace('<','').replace('>','').split())
 
@@ -151,9 +246,7 @@ def metadata(folder, work, event, entities, cues):
         if len(tag)<=80 and tag.casefold() not in [t.casefold() for t in tags] and sum(len(t)+3 for t in tags)+len(tag)+3<=450:
             tags.append(tag)
     meta={'title':hooks[0],'title_candidates':hooks,'description':description,'tags':tags,'visibility':'private','review_required':True}
-    (folder/'YouTube.json').write_text(json.dumps(meta,ensure_ascii=False,indent=2),encoding='utf-8')
-    (folder/'YouTube.txt').write_text('ЗАГОЛОВКИ НА ВЫБОР\n'+'\n'.join(hooks)+'\n\nОПИСАНИЕ\n'+description+'\n\nТЕГИ\n'+', '.join(tags)+'\n',encoding='utf-8')
-    return meta
+    return write_texts(folder,meta)
 
 def finish(folder,work,event,entities,srt=None,model="small",lang="",progress=print):
     video=folder/'Short_Draft.mp4'

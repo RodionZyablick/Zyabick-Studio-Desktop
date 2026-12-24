@@ -117,15 +117,16 @@ async function showQueue(){
  const live=queueData.privacy==="local_only";
  $("#send").hidden=!!android||!live||!queueData.results.some(x=>x.state==="ready_for_review"&&!x.upload&&!x.pending);
  for(const r of queueData.results){
-  const card=node("article",null,"clip"),top=node("div",null,"top");
+  const card=node("article",null,queueData.look==="zyablick"?"clip square":"clip"),top=node("div",null,"top");
   top.append(node("h3",r.meta?.title||r.folder),node("span",r.pending?"Нужно сверить Studio":r.upload?"Приватная загрузка":okText[r.state]||r.state,"chip"));card.append(top);
   if(r.reason){card.append(node("p",r.reason,"warning"));root.append(card);continue;}
   if(!r.meta){root.append(card);continue;}
   if(r.source_spans?.length)card.append(node("p","Из исходника: "+r.source_spans.map(([a,b])=>timestamp(a)+"–"+timestamp(b)).join(" · ")));
+  for(const w of r.warnings||[])card.append(node("p","Проверь: "+w,"warning"));
   const grid=node("div",null,"body"),video=node("video");
   video.controls=true;video.preload="none";video.playsInline=true;video.src=media("Short_Final.mp4",r.folder);
   const form=node("form");
-  const title=node("input");title.value=r.meta.title;title.maxLength=100;title.required=true;
+  const title=node("input");title.value=r.meta.title;title.maxLength=100;title.required=true;title.spellcheck=true;
   const desc=node("textarea");desc.value=r.meta.description;desc.maxLength=5000;
   const tags=node("input");tags.value=(r.meta.tags||[]).join(", ");
   const variants=node("select");variants.add(new Option("Выбрать другой заголовок",""));(r.meta.title_candidates||[]).forEach(x=>variants.add(new Option(x,x)));
@@ -146,7 +147,7 @@ async function showQueue(){
     form.oninput=e=>{if([title,desc,tags].includes(e.target))dirty.add(r.folder);};
     form.onsubmit=wrap(async()=>{
       await api("/api/edit",{episode:selected,clip:r.folder,title:title.value,description:desc.value,tags:tags.value.split(",").map(x=>x.trim()).filter(Boolean)});
-      dirty.delete(r.folder);top.querySelector("h3").textContent=title.value;status("Правки сохранены.");
+      dirty.delete(r.folder);top.querySelector("h3").textContent=title.value;if(!dirty.size)await showQueue();status("Правки сохранены.");
     });
   }else{[title,desc,tags,variants].forEach(x=>x.disabled=true);}
   form.append(label("Название",title),variants,label("Описание и хэштеги",desc),label("Теги через запятую",tags),actions,scheduleActions(r));
@@ -203,6 +204,11 @@ async function pickOnPhone(){
  }finally{locks(false);}
 }
 uploader.onchange=name;
+$("#look").onchange=e=>{
+ const square=e.target.value==="zyablick";
+ $("#make").elements.seconds.value=square?32:44;
+ $("#crop-row").hidden=square;
+};
 drop.ondragover=e=>{e.preventDefault();drop.classList.add("over");};
 drop.ondragleave=()=>drop.classList.remove("over");
 drop.ondrop=e=>{e.preventDefault();drop.classList.remove("over");if(!busy&&e.dataTransfer.files.length){uploader.files=e.dataTransfer.files;name();}};

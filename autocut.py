@@ -11,6 +11,8 @@ import threading
 from datetime import datetime
 import sys
 
+from styles import MIN_SECONDS, MAX_SECONDS
+
 BASE = Path(__file__).resolve().parent
 FLAGS = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 FPS = 2
@@ -139,8 +141,10 @@ def plan(duration, target, movement, scan_start=0, manual=None, speech=()):
     return out
 
 
-def continuous_plan(duration, target, start, end, movement, speech):
-    """Choose the best whole take inside a ranked scene, with unbroken timeline."""
+def continuous_plan(duration, target, start, end, movement, speech, lead=False):
+    """Choose the best whole take inside a ranked scene, with unbroken timeline.
+
+    lead: prefer a take that opens with a line of dialogue."""
     first = max(0, math.ceil(start * 30 - 1e-6))
     last = math.floor(min(duration, end) * 30 + 1e-6) - target * 30
     if last < first:
@@ -166,22 +170,25 @@ def continuous_plan(duration, target, start, end, movement, speech):
         i,j = (min(len(movement), max(0, round(t*FPS))) for t in (a,b))
         motion = (prefix[j]-prefix[i])/max(1,j-i)
         dialogue = sum(max(0.,min(b,y)-max(a,x)) for x,y in merged)/target
-        return (dialogue>=.02,-cuts,motion+7*min(.65,dialogue),-frame)
+        opens = lead and any(-.05 <= x-a <= 1 for x,_ in merged)
+        return (dialogue>=.02,-cuts,opens,motion+7*min(.65,dialogue),-frame)
 
     starts = set(range(first,last+1,6)) | {last}
-    starts |= {f for a,b in merged for t in (a,b) for f in (math.floor(t*30)+1,math.ceil((t-target)*30)-1)
+    starts |= {f for a,b in merged for t in (a,b) for f in (math.floor(t*30)+1,math.ceil((t-target)*30)-1,*((math.floor((t-.25)*30),) if lead else ()))
                if first<=f<=last}
     return [(max(starts,key=rank)/30,float(target))]
 
 
-def cut(source, output, target=44, start=None, mode='fit', keep_audio=True, width=1080, inform=print, speech=(), segments=None):
+def cut(source, output, target=44, start=None, mode='fit', keep_audio=True, width=1080, inform=print, speech=(), segments=None, height=None, fps=30, draft=False):
+    # draft: the result is encoded once more with captions, so make it quick and nearly lossless.
+    quality = ['-preset', 'ultrafast', '-crf', '12'] if draft else ['-preset', 'fast', '-crf', '20']
     source = Path(source).resolve()
     ff, fp = binary('ffmpeg'), binary('ffprobe')
     if not source.is_file():
         raise ValueError('Выбери локальный видеофайл.')
     duration, vid, audio = probe(source, fp)
-    if not 40 <= target <= 45:
-        raise ValueError('Длительность должна быть от 40 до 45 секунд.')
+    if not MIN_SECONDS <= target <= MAX_SECONDS:
+        raise ValueError(f'Длительность должна быть от {MIN_SECONDS} до {MAX_SECONDS} секунд.')
     if duration + 1e-6 < target or (segments is None and start is not None and start + target > duration + 1e-6):
         raise ValueError('Недостаточно видео для выбранной длины.')
     if segments is None:
@@ -194,7 +201,7 @@ def cut(source, output, target=44, start=None, mode='fit', keep_audio=True, widt
         raise ValueError('Некорректный диапазон сцены.')
     output = Path(output).resolve()
     output.mkdir(parents=True, exist_ok=False)
-    h = width * 16 // 9
+    h = height or width * 16 // 9
     if mode == 'crop':
         vf = f'scale={width}:{h}:force_original_aspect_ratio=increase:force_divisible_by=2,crop={width}:{h}'
     else:
@@ -208,8 +215,8 @@ def cut(source, output, target=44, start=None, mode='fit', keep_audio=True, widt
             cmd += ['-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo']
         cmd += ['-map', f'0:{vid}', '-map', f'0:{audio}' if audio is not None and keep_audio else '1:a:0',
                 '-t', f'{length:.6f}', '-map_metadata', '-1', '-map_chapters', '-1',
-                '-vf', vf + ',setsar=1,fps=30,tpad=stop_mode=clone:stop_duration=0.1',
-                '-c:v', 'libx264', '-threads', '4', '-preset', 'fast', '-crf', '20', '-pix_fmt', 'yuv420p',
+                '-vf', vf + f',setsar=1,fps={fps},tpad=stop_mode=clone:stop_duration=0.1',
+                '-c:v', 'libx264', '-threads', '4', *quality, '-pix_fmt', 'yuv420p',
                 '-af', 'aresample=async=1:first_pts=0,apad', '-c:a', 'aac', '-ar', '48000', '-ac', '2',
                 '-b:a', '160k', '-movflags', '+faststart', name]
         run(cmd, output)
@@ -220,13 +227,13 @@ def cut(source, output, target=44, start=None, mode='fit', keep_audio=True, widt
         for name, (t, length) in zip(names, segments):
             writer.writerow([name, f'{t:.3f}', f'{t+length:.3f}', f'{length:.3f}'])
     if len(names)==1:
-        shutil.copyfile(output/names[0],output/'Short_Draft.mp4')
+        (output/names[0]).replace(output/'Short_Draft.mp4') if draft else shutil.copyfile(output/names[0],output/'Short_Draft.mp4')
         return output
     inputs = [x for name in names for x in ('-i', name)]
     vf_join = ''.join(f'[{i}:v][{i}:a]' for i in range(len(names))) + f'concat=n={len(names)}:v=1:a=1[v][a]'
     inform('Склеиваю черновик…')
     run([ff, '-v', 'error', '-nostdin', '-filter_complex_threads', '1', *inputs, '-filter_complex', vf_join,
-         '-map', '[v]', '-map', '[a]', '-c:v', 'libx264', '-threads', '4', '-preset', 'fast', '-crf', '20',
+         '-map', '[v]', '-map', '[a]', '-c:v', 'libx264', '-threads', '4', *quality,
          '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '160k', '-movflags', '+faststart', 'Short_Draft.mp4'], output)
     return output
 

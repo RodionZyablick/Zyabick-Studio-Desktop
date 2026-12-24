@@ -7,7 +7,7 @@ from datetime import datetime
 from importlib.util import find_spec
 import argparse, hmac, json, os, re, secrets, shutil, stat, subprocess, sys, threading, time, webbrowser
 
-import autocut, episode, studio, batch_upload, schedule_release
+import autocut, episode, studio, styles, titles, batch_upload, schedule_release
 from upload_private import selected_channel
 
 HOME = Path(__file__).resolve().parent
@@ -124,6 +124,7 @@ class Desk:
                 fp=q/filename
                 if fp.is_file() and fp.resolve().parent==q:r[key]=read_json(fp)
             r['pending']=(q/'upload-pending.json').exists()
+            if 'meta' in r:r['warnings']=titles.warnings(r['meta'])
         return info
 
     def import_file(self,stream,length,filename):
@@ -206,9 +207,13 @@ class Desk:
         entities=as_str(b.get('entities',''),200);lang=as_str(b.get('language',''),8)
         mode=b.get('sensitivity','normal')
         if mode not in ('strict','normal','broad'):raise ValueError('Неверная чувствительность.')
-        try:maximum=int(b.get('limit',8));secs=int(b.get('seconds',44))
+        look=b.get('look','classic');event=as_str(b.get('event',''),60);part=b.get('part') or None
+        preset=styles.get(look)
+        try:maximum=int(b.get('limit',8));secs=int(b.get('seconds') or preset.seconds);part=int(part) if part else None
         except (ValueError,TypeError):raise ValueError('Неверное количество или длительность.')
-        if not 1<=maximum<=20 or not 40<=secs<=45:raise ValueError('Максимум 1–20, длина 40–45 секунд.')
+        if not 1<=maximum<=20 or not styles.MIN_SECONDS<=secs<=styles.MAX_SECONDS:raise ValueError(f'Максимум 1–20, длина {styles.MIN_SECONDS}–{styles.MAX_SECONDS} секунд.')
+        if part is not None and not 1<=part<=999:raise ValueError('Номер части должен быть от 1 до 999.')
+        if '<' in event or '>' in event:raise ValueError('Убери знаки < и > из общего заголовка.')
         style=b.get('edit_style','continuous')
         if style not in ('continuous','montage'):raise ValueError('Неизвестный режим монтажа.')
         mute=b.get('mute') is True;crop=b.get('crop') is True
@@ -220,7 +225,7 @@ class Desk:
         def workfn(report):
             if subtitle_source=='adjacent' and adjacent_srt(src[0])!=srt[0]:
                 raise ValueError('SRT рядом с видео недоступен. Выбери другой файл субтитров.')
-            count=episode.process(src[0],dest,work,entities,srt[0] if srt else None,lang,maximum,secs,mode,crop,mute,progress=report,edit_style=style)
+            count=episode.process(src[0],dest,work,entities,srt[0] if srt else None,lang,maximum,secs,mode,crop,mute,progress=report,edit_style=style,look=look,event=event,part=part)
             data=read_json(dest/'queue.json')
             data['source']=src[1]
             data['subtitle_source']=subtitle_source
@@ -242,7 +247,7 @@ class Desk:
         dest=self.root/('Episode_'+datetime.now().strftime('%Y%m%d_%H%M%S_')+secrets.token_hex(3))
         def demo_job(report):
             count=episode.process(HOME/'demo/source.mp4',dest,'Демо · синтетический материал',
-                                  srt=HOME/'demo/source.srt',target=40,maximum=2,width=720,progress=report, demo=True)
+                                  srt=HOME/'demo/source.srt',maximum=2,width=720,progress=report,demo=True,look='zyablick')
             return {'episode':dest.name,'count':count}
         return self.new_job('Запускаю демо…',demo_job)
 

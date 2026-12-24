@@ -87,7 +87,8 @@ class DeskTests(unittest.TestCase):
     def test_job_cleanup_and_queue(self):
         src=self.import_('test.mp4',b'video')
         sub=self.import_('test.srt',b'srt')
-        def fake(src,dest,work,*args,progress,edit_style):
+        def fake(src,dest,work,*args,progress,edit_style,look,event,part):
+            self.assertEqual((look,event,part),('classic','',None))
             dest.mkdir()
             (dest/'queue.json').write_text(json.dumps({'privacy':'local_only','source':'internal','results':[]}))
             return 0
@@ -99,6 +100,23 @@ class DeskTests(unittest.TestCase):
         self.assertFalse(list(self.d.inbox.iterdir()))
         queue=self.req('/api/queue?episode='+job['result']['episode'])
         self.assertEqual(json.loads(queue[2])['source'],'test.mp4')
+    def test_style_settings_reach_the_editor(self):
+        seen={}
+        def fake(src,dest,*args,**kwargs):
+            seen.update(kwargs,seconds=args[5])
+            dest.mkdir()
+            episode.write_json(dest/'queue.json',{'results':[]})
+            return 0
+        good={'title':'Demo','rights':True,'look':'zyablick','event':'Юта против Рю','part':'3','seconds':''}
+        with patch('episode.process',fake),patch.object(self.d,'dep',return_value={'ffmpeg':True,'ffprobe':True,'asr':False}):
+            for wrong in ({'look':'other'},{'part':'0'},{'part':'x'},{'seconds':'29'},{'event':'<b>'}):
+                files={'video':self.import_('a.mp4',b'video'),'srt':self.import_('a.srt',b'srt')}
+                self.assertEqual(self.req('/api/process',{**good,**files,**wrong})[0],400,wrong)
+            code,_,body=self.req('/api/process',{**good,**files})
+            self.assertEqual(code,200,body)
+            self.assertEqual(self.wait(json.loads(body)['job'])['state'],'done')
+        self.assertEqual([seen[k] for k in ('look','event','part','seconds')],['zyablick','Юта против Рю',3,32])
+
     def test_native_source_can_retry_after_subtitle_error(self):
         source=self.root/'untouched.mp4'
         source.write_bytes(b'native original')

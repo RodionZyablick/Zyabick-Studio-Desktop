@@ -7,6 +7,8 @@ import errno, json, math, os, queue, re, shutil, statistics, subprocess, sys, th
 from pathlib import Path
 import autocut
 import studio
+import styles
+import titles
 
 @dataclass
 class Window:
@@ -100,15 +102,15 @@ def hook_for(cues,scene_no,used):
 
 def burn(folder,width):
     ff=autocut.binary('ffmpeg')
-    autocut.run([ff,'-v','error','-nostdin','-i','Short_Draft.mp4','-vf','ass=Short.ass','-c:v','libx264',
+    autocut.run([ff,'-v','error','-nostdin','-i','Short_Draft.mp4','-vf','ass=Short.ass'+(':fontsdir=fonts' if (folder/'fonts').is_dir() else ''),'-c:v','libx264',
                 '-preset','fast','-crf','19','-threads','4','-c:a','copy','-movflags','+faststart','Short_Pending.mp4'],folder)
 
-def media_check(folder,target,width,filename='Short_Final.mp4'):
+def media_check(folder,target,width,filename='Short_Final.mp4',height=None):
     d=json.loads(autocut.run([autocut.binary('ffprobe'),'-v','error','-show_streams','-show_format','-of','json',str(folder/filename)]))
     v=next((s for s in d['streams'] if s['codec_type']=='video'),{})
     a=next((s for s in d['streams'] if s['codec_type']=='audio'),{})
-    if v.get('codec_name')!='h264' or v.get('pix_fmt')!='yuv420p' or (v.get('width'),v.get('height'))!=(width,width*16//9):
-        raise ValueError('Финальное видео не прошло проверку формата 9:16 / H.264.')
+    if v.get('codec_name')!='h264' or v.get('pix_fmt')!='yuv420p' or (v.get('width'),v.get('height'))!=(width,height or width*16//9):
+        raise ValueError('Финальное видео не прошло проверку размера кадра / H.264.')
     if a.get('codec_name')!='aac':
         raise ValueError('В финальном видео нет аудиодорожки AAC.')
     actual=float(d['format']['duration'])
@@ -120,13 +122,26 @@ def write_json(path,obj):
     t.write_text(json.dumps(obj,ensure_ascii=False,indent=2),encoding='utf-8')
     os.replace(t,path)
 
-def process(source,out,work,entities='',srt=None,lang='',maximum=8,target=44,
-            sensitivity='normal',crop=False,mute=False,model='small',width=1080,progress=print,demo=False,edit_style='continuous'):
+def captions(folder,cues,style,accent):
+    """Write Short.srt and Short.ass, with the user's own font beside them if there is one."""
+    if not style.karaoke:return studio.caption_files(folder,studio.chunk(cues))
+    own=studio.own_font()
+    if own:
+        (folder/'fonts').mkdir()
+        shutil.copyfile(own[0],folder/'fonts'/own[0].name)
+    studio.karaoke_files(folder,cues,1080*style.height//style.width,accent,own and own[1])
+
+def process(source,out,work,entities='',srt=None,lang='',maximum=8,target=None,
+            sensitivity='normal',crop=False,mute=False,model='small',width=1080,progress=print,demo=False,edit_style='continuous',
+            look='classic',event='',part=None):
     source,out=Path(source).resolve(),Path(out).resolve()
     if not source.is_file() or not studio.clean(work):
         raise ValueError('Нужны локальный файл и название произведения.')
-    if not 40<=target<=45 or not 1<=maximum<=20:
-        raise ValueError('Длительность 40–45 с, максимум от 1 до 20 роликов.')
+    style=styles.get(look)
+    target=target or style.seconds
+    height=width*style.height//style.width
+    if not styles.MIN_SECONDS<=target<=styles.MAX_SECONDS or not 1<=maximum<=20:
+        raise ValueError(f'Длительность {styles.MIN_SECONDS}–{styles.MAX_SECONDS} с, максимум от 1 до 20 роликов.')
     if edit_style not in ('continuous','montage'):
         raise ValueError('Неизвестный режим монтажа.')
     if mute and not srt:raise ValueError('Для отключённого звука понадобится SRT исходника.')
@@ -135,6 +150,7 @@ def process(source,out,work,entities='',srt=None,lang='',maximum=8,target=44,
     progress('Читаю субтитры исходника…' if srt else 'Распознаю речь один раз для всего исходника…')
     if not srt and audio is None:raise ValueError('У видео нет звука. Выбери SRT исходника.')
     cues=studio.read_srt(srt) if srt else studio.transcribe(source,model,lang)
+    if style.karaoke:cues=studio.spoken(cues)
     if not cues:raise ValueError('Не нашёл реплик. Для обязательных субтитров добавь свой SRT.')
     progress('Анализирую движение и речевые окна…')
     try:
@@ -143,7 +159,7 @@ def process(source,out,work,entities='',srt=None,lang='',maximum=8,target=44,
         raise ValueError('Видео открылось, но не удалось прочитать кадры. Попробуй другую копию исходника.') from exc
     windows=find_scenes(duration,motion,cues,target,maximum,sensitivity)
     out.mkdir(parents=True,exist_ok=False)
-    manifest={'source':source.name,'title':work,'privacy':'demo_only' if demo else 'local_only','results':[],'source_seconds':duration,'edit_style':edit_style}
+    manifest={'source':source.name,'title':work,'privacy':'demo_only' if demo else 'local_only','results':[],'source_seconds':duration,'edit_style':edit_style,'look':look}
     used=set()
     def save():write_json(out/'queue.json',manifest)
     save()
@@ -155,9 +171,9 @@ def process(source,out,work,entities='',srt=None,lang='',maximum=8,target=44,
         stage='нарезать исходник'
         try:
             cutspeech=[(c.start,c.end) for c in cues if c.start<w.end and c.end>w.start]
-            segments=autocut.continuous_plan(duration,target,w.start,w.end,motion,cutspeech) if edit_style=='continuous' else None
-            autocut.cut(source,folder,target,w.start,'crop' if crop else 'fit',not mute,width,progress,
-                        speech=cutspeech,segments=segments)
+            segments=autocut.continuous_plan(duration,target,w.start,w.end,motion,cutspeech,style.karaoke) if edit_style=='continuous' else None
+            autocut.cut(source,folder,target,w.start,'crop' if crop or style.crop else 'fit',not mute,width,progress,
+                        speech=cutspeech,segments=segments,height=height,fps=style.fps,draft=style.karaoke)
             import csv
             with (folder/'montage.csv').open(encoding='utf-8-sig') as f:
                 pairs=[(float(r['Source start (s)']),float(r['Source end (s)'])) for r in csv.DictReader(f)]
@@ -167,13 +183,23 @@ def process(source,out,work,entities='',srt=None,lang='',maximum=8,target=44,
                 row.update(state='needs_subtitles',reason='У выбранных фрагментов нет совпадающих реплик.')
                 save();continue
             stage='подготовить субтитры и описание'
-            studio.caption_files(folder,studio.chunk(timed))
-            meta=studio.metadata(folder,work,hook_for(timed,i,used),entities,timed)
+            captions(folder,timed,style,titles.find(work)['accent'])
+            if style.karaoke:
+                # Whole lines make better titles than lines cut by the edge of the clip.
+                whole=[c for c in cues if any(a-.05<=c.start and c.end<=b+.05 for a,b in pairs)]
+                meta=studio.write_texts(folder,titles.compose(work,whole,i,event,part+i-1 if part else None,entities,used))
+            else:
+                meta=studio.metadata(folder,work,event or hook_for(timed,i,used),entities,timed)
             stage='сохранить MP4 с субтитрами'
             burn(folder,width)
             stage='проверить финальный MP4'
-            seconds=media_check(folder,target,width,'Short_Pending.mp4')
+            seconds=media_check(folder,target,width,'Short_Pending.mp4',height)
             (folder/'Short_Pending.mp4').replace(folder/'Short_Final.mp4')
+            if style.karaoke:
+                # Large working files would only fill a phone.
+                shutil.rmtree(folder/'fonts',ignore_errors=True)
+                for used_up in folder.glob('Clip_*.mp4'):used_up.unlink()
+                (folder/'Short_Draft.mp4').unlink(missing_ok=True)
             row.update(state='ready_for_review',title=meta['title'],seconds=seconds)
         except Exception as exc:
             try:
@@ -258,7 +284,9 @@ def main():
     p=ArgumentParser(description='Серия → несколько Shorts, локально. Без загрузки.')
     p.add_argument('source');p.add_argument('out');p.add_argument('--work',required=True)
     p.add_argument('--entities',default='');p.add_argument('--srt');p.add_argument('--lang',default='')
-    p.add_argument('--max',dest='maximum',type=int,default=8);p.add_argument('--seconds',dest='target',type=int,default=44)
+    p.add_argument('--max',dest='maximum',type=int,default=8);p.add_argument('--seconds',dest='target',type=int)
+    p.add_argument('--look',choices=tuple(styles.STYLES),default='zyablick')
+    p.add_argument('--event',default='');p.add_argument('--part',type=int)
     p.add_argument('--sensitivity',choices=('strict','normal','broad'),default='normal')
     p.add_argument('--edit-style',choices=('continuous','montage'),default='continuous')
     p.add_argument('--crop',action='store_true');p.add_argument('--mute',action='store_true')
