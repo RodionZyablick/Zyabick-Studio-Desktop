@@ -84,10 +84,28 @@ class DeskTests(unittest.TestCase):
         data['title']='Valid'
         self.assertEqual(self.req('/api/edit',data)[0],400)
         self.assertEqual(self.req('/api/upload',{'reviewed':True})[0],400)
+    def test_rewrite_uses_whole_lines(self):
+        import titles
+        from studio import Cue
+        p=self.seed();(p/'Short.srt').write_text('1\n00:00:00,000 --> 00:00:01,000\nЧто Что ты\n',encoding='utf-8')
+        lines=[[0,2,'Что ты делаешь?']];old=titles.compose('Дандадан',[Cue(*lines[0])])
+        def again(extra):
+            (p/'YouTube.json').write_text(json.dumps({**old,**extra},ensure_ascii=False),encoding='utf-8')
+            with patch.object(self.d.trends,'research',return_value=None):
+                code,_,body=self.req('/api/rewrite',{'episode':EP,'clip':CLIP});self.assertEqual(code,200,body)
+                self.assertEqual(self.wait(json.loads(body)['job'])['state'],'done')
+            return json.loads((p/'YouTube.json').read_text(encoding='utf-8'))
+        for extra in ({'lines':lines},{}):
+            new=again(extra);self.assertTrue(new['description'].startswith('«Что ты делаешь?»'),new['description']);self.assertEqual((new['title'],new.get('lines')),(old['title'],extra.get('lines')))
+        def broken(meta,*a):self.d.writer.problem='Нет связи с Claude.';return meta
+        before=(p/'YouTube.json').read_text(encoding='utf-8')
+        with patch.object(self.d,'author',return_value=broken),patch.object(self.d.trends,'research',return_value=None):
+            job=self.wait(json.loads(self.req('/api/rewrite',{'episode':EP,'clip':CLIP})[2])['job'])
+        self.assertEqual(job['state'],'failed');self.assertIn('Прежний текст сохранён',job['message']);self.assertEqual((p/'YouTube.json').read_text(encoding='utf-8'),before)
     def test_job_cleanup_and_queue(self):
         src=self.import_('test.mp4',b'video')
         sub=self.import_('test.srt',b'srt')
-        def fake(src,dest,work,*args,progress,edit_style,look,event,part,speech,font,trends,opening,top):
+        def fake(src,dest,work,*args,progress,edit_style,look,event,part,speech,font,trends,opening,top,write):
             self.assertEqual((look,event,part),('classic','',None))
             dest.mkdir()
             (dest/'queue.json').write_text(json.dumps({'privacy':'local_only','source':'internal','results':[]}))

@@ -164,6 +164,19 @@ def from_youtube(account, work):
     return videos
 
 
+def own_best(account):
+    """Most watched titles among the last 50 videos of the connected channel."""
+    head = {'Authorization': 'Bearer ' + account.token()}
+    # The list of uploads has the id of the channel with another prefix.
+    found = youtube._json(youtube.API + '/playlistItems?' + urlencode({'part': 'contentDetails', 'playlistId': 'UU' + account.channel['id'][2:], 'maxResults': 50}), headers=head)
+    ids = [i['contentDetails']['videoId'] for i in found.get('items', [])]
+    if not ids:
+        return []
+    found = youtube._json(youtube.API + '/videos?' + urlencode({'part': 'snippet,statistics', 'id': ','.join(ids)}), headers=head)
+    ranked = sorted(found.get('items', []), key=lambda i: -_number(i.get('statistics', {}), 'viewCount'))
+    return [i['snippet']['title'] for i in ranked[:10]]
+
+
 def from_suggestions(work):
     _, raw = _get(SUGGEST + '?' + urlencode({'client': 'firefox', 'ds': 'yt', 'hl': 'ru', 'oe': 'utf-8', 'q': work}), timeout=8)
     return [str(x) for x in json.loads(raw.decode('utf-8'))[1]]

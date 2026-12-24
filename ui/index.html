@@ -70,8 +70,16 @@
 <button class="go" data-lock>Войти через Google</button>
 <p class="fine">Google предупредит, что приложение не проверено. Это твой собственный проект: открой Advanced и продолжи.</p>
 </form>
+<form class="card" id="claude">
+<h2>ИИ-тексты</h2>
+<p id="claude-note"></p>
+<ol id="claude-steps"><li>Зарегистрируйся в <a href="https://platform.claude.com" target="_blank" rel="noopener noreferrer">Claude Console</a> и пополни счёт в разделе Billing.</li><li>Создай ключ в разделе <a href="https://platform.claude.com/settings/keys" target="_blank" rel="noopener noreferrer">API keys</a>.</li><li>Вставь ключ сюда. Он хранится только на этом устройстве.</li></ol>
+<label class="field" id="claude-field">Ключ<input id="claude-key" type="password" autocomplete="off" maxlength="512" placeholder="sk-ant-…"></label>
+<button class="go" id="claude-go" data-lock>Подключить</button>
+<p class="fine">В Claude уходит только текст: тайтл, реплики ролика, запросы и заголовки с YouTube. Видео остаётся у тебя.</p>
+</form>
 <form class="card" id="vidiq">
-<h2>vidIQ</h2>
+<h2>vidIQ, по желанию</h2>
 <p id="vidiq-note"></p>
 <ol id="vidiq-steps"><li>Войди в <a href="https://app.vidiq.com" target="_blank" rel="noopener noreferrer">vidIQ</a>, подойдёт и бесплатный аккаунт.</li><li>Открой Account Settings, раздел MCP, и создай API key.</li><li>Вставь ключ сюда. Он только для чтения и хранится на этом устройстве.</li></ol>
 <label class="field" id="vidiq-field">Ключ<input id="vidiq-key" type="password" autocomplete="off" maxlength="512"></label>

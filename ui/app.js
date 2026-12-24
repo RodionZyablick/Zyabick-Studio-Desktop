@@ -132,8 +132,8 @@ async function showQueue(){
   form.append(field("Название",title));if(variants.length>2)form.append(variants);form.append(field("Описание",desc),field("Теги",tags));
   if(sent)[title,desc,tags,variants].forEach(x=>x.disabled=true);
   else{
-   const s=btn("Сохранить текст");s.type="submit";const f=btn("Обновить по трендам");
-   f.onclick=wrap(async()=>{unsaved();const x=await waitJob((await api("/api/rewrite",{episode:selected,clip:r.folder})).job);status(x.sources.length?"Описание и теги обновлены. Источники: "+x.sources.join(", ")+".":"Тренды сейчас недоступны, текст собран по сцене.");});
+   const s=btn("Сохранить текст");s.type="submit";const f=btn(app.writer?"Переписать с ИИ":"Обновить по трендам");
+   f.onclick=wrap(async()=>{unsaved();const x=await waitJob((await api("/api/rewrite",{episode:selected,clip:r.folder})).job);status(x.written?"Описание и теги переписаны, новые названия — в «Других вариантах».":x.sources.length?"Описание и теги обновлены. Источники: "+x.sources.join(", ")+".":"Тренды сейчас недоступны, текст собран по сцене.");});
    const pair=node("div",null,"row");pair.append(s,f);form.append(pair);
    form.oninput=e=>{if([title,desc,tags].includes(e.target))dirty.add(r.folder);};
    form.onsubmit=wrap(async()=>{await api("/api/edit",{episode:selected,clip:r.folder,title:title.value,description:desc.value,tags:tags.value.split(",").map(x=>x.trim()).filter(Boolean)});dirty.delete(r.folder);if(!dirty.size)await showQueue();else h.textContent=title.value;status("Текст сохранён.");});
@@ -215,6 +215,8 @@ function settings(){
  const list=$("#font");
  if(!list.options.length){Object.entries(app.fonts).forEach(([k,v])=>list.add(new Option(fontNames[k]||v,k)));useFont(app.settings.font);}
  list.value=app.settings.font;$("#opening").value=app.settings.opening;$("#headline").checked=app.settings.headline;
+ $("#claude-note").textContent=app.writer?"Подключены. Claude Haiku 5.5 пишет заголовки, описание и теги под каждую сцену.":"Claude придумает заголовки, описание и теги под каждую сцену. Без ключа тексты собираются по шаблонам.";
+ $("#claude-steps").hidden=$("#claude-field").hidden=app.writer;$("#claude-go").textContent=app.writer?"Отключить":"Подключить";$("#claude-go").className=app.writer?"quiet":"go";
  $("#vidiq-note").textContent=app.vidiq?"Подключён. Один поиск по тайтлу стоит до 15 кредитов и хранится сутки.":"Добавит к тегам частоту поиска и конкуренцию, а к трендам — самые быстрые Shorts.";
  $("#vidiq-steps").hidden=$("#vidiq-field").hidden=app.vidiq;$("#vidiq-go").textContent=app.vidiq?"Отключить":"Подключить";$("#vidiq-go").className=app.vidiq?"quiet":"go";
  const s=app.settings;$("#linked").hidden=!app.youtube;$("#connect").hidden=!!app.youtube;$("#channel-name").textContent=app.youtube?.title||"";
@@ -232,6 +234,12 @@ auto.onchange=async e=>{
  }catch(x){if(x)status(x.message,true);}
  await refresh();if(selected&&!dirty.size)await showQueue();
 };
+$("#claude").onsubmit=wrap(async()=>{
+ const key=app.writer?"":$("#claude-key").value.trim();if(!app.writer&&!key)throw Error("Вставь ключ Claude.");
+ $("#claude-go").textContent="Проверяю";
+ try{await api("/api/claude",{key});$("#claude-key").value="";}finally{await refresh();}
+ status(key?"ИИ-тексты подключены.":"ИИ-тексты отключены.");
+});
 $("#vidiq").onsubmit=wrap(async()=>{
  const key=app.vidiq?"":$("#vidiq-key").value.trim();if(!app.vidiq&&!key)throw Error("Вставь ключ vidIQ.");
  $("#vidiq-go").textContent="Проверяю";

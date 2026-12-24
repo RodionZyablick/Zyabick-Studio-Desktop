@@ -7,7 +7,7 @@ from datetime import datetime
 from importlib.util import find_spec
 import argparse, hmac, json, os, re, secrets, shutil, stat, subprocess, sys, threading, time, webbrowser
 
-import asr, autocut, episode, studio, styles, titles, trends, youtube, batch_upload, schedule_release
+import asr, autocut, episode, studio, styles, titles, trends, writer, youtube, batch_upload, schedule_release
 from upload_private import selected_channel
 
 HOME = Path(__file__).resolve().parent
@@ -66,6 +66,7 @@ class Desk:
         self.fonts=studio.fonts()
         self.account=youtube.Account(self.root/'.youtube.json')
         self.trends=trends.Trends(self.root,self.account)
+        self.writer=writer.Writer(self.root)
         self.speech=asr.Speech(self.root/'.speech')
         self.settings=dict(SETTINGS)
         try:self.settings.update({k:v for k,v in read_json(self.root/'.settings.json').items() if k in SETTINGS})
@@ -118,7 +119,7 @@ class Desk:
 
     def state(self):
         with self.lock:
-            return {'settings':self.settings,'vidiq':bool(self.trends.key),'fonts':{k:v.family for k,v in self.fonts.items()},
+            return {'settings':self.settings,'vidiq':bool(self.trends.key),'writer':bool(self.writer.key),'fonts':{k:v.family for k,v in self.fonts.items()},
                     'speech':{'ready':self.speech.ready(),'possible':self.speech.possible(),'size':self.speech.download_size()},'youtube':self.account.channel,'dependencies':self.dep(),'active':self.active,'jobs':self.jobs.copy(),
                     'queues':[x.name for x in sorted(self.root.glob('Episode_*'),reverse=True) if EP.fullmatch(x.name) and (x/'queue.json').is_file()][:80],
                     'channel':{'id':self.channel['id'],'title':self.channel['snippet']['title'],'can_schedule':self.can_schedule} if self.channel else None}
@@ -234,13 +235,17 @@ class Desk:
         def workfn(report):
             if subtitle_source=='adjacent' and adjacent_srt(src[0])!=srt[0]:
                 raise ValueError('SRT рядом с видео недоступен. Выбери другой файл субтитров.')
+            found=self.look_around(work,report)
             count=episode.process(src[0],dest,work,entities,srt[0] if srt else None,lang,maximum,secs,mode,crop,mute,progress=report,edit_style=style,look=look,event=event,part=part,speech=self.speech,font=self.settings['font'],
-                trends=self.look_around(work,report),opening=self.settings['opening'],top=self.settings['headline'])
+                trends=found,opening=self.settings['opening'],top=self.settings['headline'],write=self.author(found))
             data=read_json(dest/'queue.json')
             data['source']=src[1]
             data['subtitle_source']=subtitle_source
             episode.write_json(dest/'queue.json',data)
-            return {**self.after(dest,report),'episode':dest.name,'count':count,
+            done=self.after(dest,report)
+            if self.writer.key and self.writer.problem:
+                done['notice']=' '.join(x for x in (done.get('notice'),'Часть текстов собрана по шаблону: '+self.writer.problem) if x)
+            return {**done,'episode':dest.name,'count':count,
                     'partial':sum(row.get('state') in {'failed','needs_subtitles'} for row in data['results'])}
         return self.new_job('Анализирую видео…',workfn,[x for x in [key,srtkey] if x],
                             keep_on_failure=(key,) if key in self.native_inputs else ())
@@ -296,6 +301,18 @@ class Desk:
         """Trends for the texts. A montage never fails because of them."""
         try:return self.trends.research(work,report=report)
         except Exception:return None
+    def author(self,found):
+        """Claude writes the texts when the user has added a key; otherwise the templates do."""
+        if not self.writer.key:return None
+        own=[]
+        if self.account.channel:
+            try:own=trends.own_best(self.account)
+            except Exception:pass
+        return self.writer.session(found,own)
+    def claude(self,b):
+        if self.active:raise ValueError('Дождись завершения текущей задачи.')
+        key=as_str(b.get('key',''),512)
+        self.writer.connect(key) if key else self.writer.disconnect()
     def vidiq(self,b):
         key=as_str(b.get('key',''),512)
         self.trends.connect(key) if key else self.trends.disconnect()
@@ -312,12 +329,23 @@ class Desk:
             if not work:raise ValueError('У этого ролика не сохранён тайтл.')
             found=self.look_around(work,report);number=int(q.name[-2:])
             part=re.search(r'ЧАСТЬ (\d+)',meta['title'])
-            new=titles.compose(work,studio.read_srt(q/'Short.srt'),number,'',int(part[1]) if part else None,trends=found)
+            whole=meta.get('lines');cues=[studio.Cue(*x) for x in whole] if whole else studio.read_srt(q/'Short.srt');share=int(part[1]) if part else None
+            new=titles.compose(work,cues,number,'',share,trends=found)
+            old=meta['description'].split('\n\n')[0]
+            if not whole and old.startswith('«'):
+                # A clip of an older version has only pieces of lines: keep its quote.
+                rest=new['description'].split('\n\n');new['description']='\n\n'.join([old,*rest[-4:]])
+            write=self.author(found)
+            if write:
+                report('Claude пишет тексты')
+                new=write(new,work,cues,number,'',share)
+                if self.writer.problem:raise ValueError(self.writer.problem+' Прежний текст сохранён.')
             # The user has already seen the title: keep it and offer the new ones.
             new['title_candidates']=list(dict.fromkeys([meta['title'],*new['title_candidates'],*meta.get('title_candidates',[])]))[:8]
             new['title']=meta['title']
+            if whole:new['lines']=whole
             studio.write_texts(q,new)
-            return {'sources':(found or {}).get('sources',[])}
+            return {'sources':(found or {}).get('sources',[]),'written':bool(write)}
         return self.new_job('Обновляю тексты',run)
     def learn_speech(self,b):
         return self.new_job('Скачиваю модель речи · 0%',lambda report:self.speech.install(report) or {'speech':True})
@@ -555,7 +583,7 @@ class Handler(BaseHTTPRequestHandler):
             methods={'/api/process':d.process,'/api/demo':d.demo,'/api/reveal':d.reveal,'/api/edit':d.edit,'/api/connect':d.connect,
                      '/api/upload':d.upload,'/api/schedule':d.schedule,'/api/settings':d.configure,
                      '/api/youtube':d.yt_connect,'/api/youtube/forget':d.yt_disconnect,'/api/publish':d.publish,'/api/retry':d.retry,'/api/speech':d.learn_speech,
-                     '/api/vidiq':d.vidiq,'/api/trends':d.explore,'/api/rewrite':d.rewrite}
+                     '/api/vidiq':d.vidiq,'/api/claude':d.claude,'/api/trends':d.explore,'/api/rewrite':d.rewrite}
             if u.path not in methods:raise FileNotFoundError('Действие не найдено.')
             return self.send_json({'job':methods[u.path](b)})
         except (BrokenPipeError,ConnectionResetError):pass

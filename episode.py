@@ -144,7 +144,7 @@ def captions(folder,cues,style,accent,font='',top=''):
 
 def process(source,out,work,entities='',srt=None,lang='',maximum=8,target=None,
             sensitivity='normal',crop=False,mute=False,model='small',width=1080,progress=print,demo=False,edit_style='continuous',
-            look='classic',event='',part=None,speech=None,font='',trends=None,opening='line',top=True):
+            look='classic',event='',part=None,speech=None,font='',trends=None,opening='line',top=True,write=None):
     source,out=Path(source).resolve(),Path(out).resolve()
     if not source.is_file() or not studio.clean(work):
         raise ValueError('Нужны локальный файл и название произведения.')
@@ -200,7 +200,14 @@ def process(source,out,work,entities='',srt=None,lang='',maximum=8,target=None,
             if style.karaoke:
                 # Whole lines make better titles than lines cut by the edge of the clip.
                 whole=[c for c in cues if any(a-.05<=c.start and c.end<=b+.05 for a,b in pairs)]
-                meta=studio.write_texts(folder,titles.compose(work,whole,i,event,part+i-1 if part else None,entities,used,trends))
+                share=part+i-1 if part else None
+                meta=titles.compose(work,whole,i,event,share,entities,used,trends)
+                if write:
+                    progress(f'Сцена {i}/{len(windows)} · пишу тексты')
+                    meta=write(meta,work,whole or timed,i,event,share)
+                # Captions are cut into short pieces; whole lines are needed to write the texts again.
+                meta['lines']=[[round(c.start,2),round(c.end,2),c.words] for c in whole]
+                studio.write_texts(folder,meta)
                 opened=titles._key(' '.join(c.words for c in timed if c.start<studio.HEADLINE))
                 # The words that are heard at once are already in the captions.
                 if top:headline=next((h for h in ([titles.shout(event)] if event.strip() else meta['hooks']) if titles._key(h) not in opened),'')
