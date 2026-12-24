@@ -96,6 +96,13 @@ class AndroidDesk(app.Desk):
         keep = tuple(keep_on_failure) + tuple(x for x in cleanup if x in (self.picked, self.subtitles))
         return super().new_job(label, work, cleanup, keep)
 
+    def open_url(self, url):
+        self.host.openUrl(url)
+
+    def keep(self, path, title):
+        self.host.saveVideo(str(path), title)
+        return True
+
     def reveal(self, b):
         raise ValueError('На Android сохраняй ролики в галерею.')
 
@@ -152,6 +159,13 @@ def pick(fd, size, name, mime):
 
 def pick_srt(fd, size, name):
     return json.dumps(_server.desk.pick_srt(fd, size, name), ensure_ascii=False)
+
+
+def save_clip(episode, clip):
+    desk = _server.desk
+    folder = desk.clip(episode, clip)
+    desk.save_clip(folder, app.read_json(folder / 'YouTube.json'))
+    return 'true'
 
 
 def clip_file(episode, clip, name):

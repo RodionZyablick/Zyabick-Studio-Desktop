@@ -3,262 +3,223 @@ const $=s=>document.querySelector(s);
 let key=location.hash.slice(1);
 if(key){sessionStorage.setItem("zykey",key);history.replaceState(null,"","/");}
 else key=sessionStorage.getItem("zykey")||"";
-let selected="",queueData=null,busy=false,chosen=new Set(),dirty=new Set(),localVideo=null,watching=false,canSchedule=false,nativeVideo=null;
+let selected="",queueData=null,busy=false,dirty=new Set(),localVideo=null,watching=false,nativeVideo=null,phoneSrt=null,app={},automaticTitle="",hide=0;
 // Set by the Android app; undefined in the desktop window and in a browser.
 const android=window.ZyabickAndroid,androidCalls=new Map();
 let androidCall=0;
 function onPhone(method,...args){return new Promise((resolve,reject)=>{const id=String(++androidCall);androidCalls.set(id,{resolve,reject});android[method](id,...args);});}
-if(android){
- window.zyabickAndroid={
-  reply(id,ok,value){const c=androidCalls.get(id);androidCalls.delete(id);if(c)ok?c.resolve(value):c.reject(Error(value));},
-  progress(text){$("#progress").textContent=text;}
- };
- document.documentElement.classList.add("android");
- $("#filename").textContent="Выбери видео и SRT";
- $("#drop small").textContent="Отметь оба файла сразу: удержи первый, затем нажми второй";
- $("#reveal").classList.add("primary");
- $("#reveal").textContent="Сохранить все в галерею";
-}
-const tabNames={create:"МОНТАЖ",library:"РОЛИКИ",channel:"КАНАЛ"};
+if(android)window.zyabickAndroid={
+ reply(id,ok,value){const c=androidCalls.get(id);androidCalls.delete(id);if(c)ok?c.resolve(value):c.reject(Error(value));},
+ progress(text){working(text);}
+};
+const uploader=$("#video"),srtInput=$("#srt"),sidecar=$("#sidecar"),stage=$("#pick"),make=$("#make");
+
+function node(tag,text,cls){const n=document.createElement(tag);if(text!=null)n.textContent=text;if(cls)n.className=cls;return n;}
 function view(name){
- if(!(name in tabNames))return;
  document.querySelectorAll("[data-screen]").forEach(el=>el.hidden=el.dataset.screen!==name);
- document.querySelectorAll("[data-view]").forEach(el=>{const on=el.dataset.view===name;el.classList.toggle("current",on);el.setAttribute("aria-pressed",String(on));});
- $("#crumb").textContent=tabNames[name];
- window.scrollTo({top:0});
+ document.querySelectorAll("[data-view]").forEach(el=>el.setAttribute("aria-pressed",String(el.dataset.view===name)));
+ scrollTo(0,0);
 }
 document.querySelectorAll("[data-view]").forEach(el=>el.onclick=()=>view(el.dataset.view));
-const okText={ready_for_review:"Готов к просмотру",rendering:"Обрабатывается",failed:"Ошибка монтажа",needs_subtitles:"Нужны субтитры"};
-function node(tag,text,cls){const n=document.createElement(tag);if(text!=null)n.textContent=text;if(cls)n.className=cls;return n;}
-function status(s,err=false){const n=$("#notification");n.textContent=s;n.className=err?"warning":"okay";}
-function locks(on){busy=on;document.querySelectorAll("[data-lock]").forEach(e=>{e.disabled=on;});}
+$("#to-create").onclick=()=>view("create");
+function toast(){$("#toast").hidden=!$("#progress").textContent&&!$("#notification").textContent;}
+function status(text,err=false){
+ clearTimeout(hide);const n=$("#notification");n.textContent=text;n.className=err?"warning":"";$("#progress").textContent="";toast();
+ if(text&&!err)hide=setTimeout(()=>status(""),5000);
+}
+$("#toast").onclick=()=>{if(!busy)status("");};
+function locks(on){busy=on;document.querySelectorAll("[data-lock]").forEach(e=>e.disabled=on);if(!on)canGo();}
+
+// The stage shows its text the way finished captions look: the active word is yellow.
+let word=0;
+function caption(text){const c=$("#caption");if(c.dataset.text===text)return;c.dataset.text=text;c.replaceChildren();text.split(" ").forEach((w,i)=>c.append(i?" ":"",node("i",w)));word=0;light();}
+function light(){const w=[...$("#caption").children];w.forEach((e,i)=>e.classList.toggle("on",i===word%w.length));word++;}
+setInterval(()=>{if(!document.hidden)light();},700);
+function working(text){
+ const percent=/(\d+)%/.exec(text),meter=$("#meter");
+ stage.classList.add("work");meter.hidden=false;meter.classList.toggle("exact",!!percent);meter.firstElementChild.style.width=percent?percent[1]+"%":"";
+ caption(text.replace(/[…:·]/g," ").replace(/\s+/g," ").trim());
+ $("#notification").textContent="";$("#progress").textContent=$("[data-screen=create]").hidden?text:"";toast();
+}
+function rest(){stage.classList.remove("work");$("#meter").hidden=true;$("#progress").textContent="";toast();source();}
+
 async function api(url,body,headers={}){
  const h={"X-Zyabick-Key":key,...headers};
- if(body!==undefined && !(body instanceof Blob)){h["Content-Type"]="application/json";body=JSON.stringify(body);}
- const r=await fetch(url,{headers:h,method:body===undefined?"GET":"POST",body});
- const value=await r.json();
+ if(body!==undefined&&!(body instanceof Blob)){h["Content-Type"]="application/json";body=JSON.stringify(body);}
+ const r=await fetch(url,{headers:h,method:body===undefined?"GET":"POST",body}),value=await r.json();
  if(!r.ok)throw Error(value.error||`Ошибка ${r.status}`);
  return value;
 }
-async function pickFile(f){if(!f)return "";$("#progress").textContent="Копирую на этот компьютер: "+f.name;return (await api("/api/import",f,{"X-File-Name":encodeURIComponent(f.name)})).id;}
+async function send(f){if(!f)return "";working("Копирую "+f.name);return (await api("/api/import",f,{"X-File-Name":encodeURIComponent(f.name)})).id;}
+function wrap(fn){return async e=>{e?.preventDefault?.();if(busy)return;locks(true);status("");try{await fn(e);}catch(x){rest();status(x.message,true);}finally{locks(false);}};}
+function unsaved(){if(dirty.size)throw Error("Сначала сохрани правки в ролике.");}
+
 async function refresh(){
- const data=await api("/api/state");
- const d=data.dependencies, missing=[];
- if(!d.ffmpeg||!d.ffprobe)missing.push("FFmpeg / FFprobe");
- if(!d.asr)missing.push("распознавание речи — можно использовать SRT");
- if(!d.youtube)missing.push("Google API — нужен только для загрузки");
- if(android)$("#deps").textContent=d.ffmpeg&&d.ffprobe?"✓ Монтаж готов · субтитры из файла SRT":"FFmpeg не запускается на этом телефоне";
- else $("#deps").textContent=missing.length?"Не установлено: "+missing.join(" · "):"✓ Монтаж, распознавание и YouTube готовы к подключению";
- $("#deps").className=(android?!d.ffmpeg||!d.ffprobe:missing.length)?"warning":"okay";
- $("#channel-status").textContent=data.channel?`✓ Подключён: ${data.channel.title}`:"Канал не подключён. Монтаж работает без входа.";
- canSchedule=!!data.channel?.can_schedule;
- $("#mode").textContent=data.channel?"● Канал подключён":"● Локальный режим";
- const q=$("#queues");q.replaceChildren();$("#reveal").hidden=!data.queues.length;
- if(!data.queues.length){q.add(new Option("Пока нет серий",""));return data;}
- if(!data.queues.includes(selected))selected=data.queues[0];
- data.queues.forEach(x=>q.add(new Option(x.replace("Episode_","Серия · "),x,x===selected,x===selected)));
- q.value=selected;
- return data;
+ app=await api("/api/state");
+ const d=app.dependencies,ok=d.ffmpeg&&d.ffprobe;
+ $("#deps").textContent=!ok?(android?"FFmpeg не запускается":"Нужен FFmpeg, см. README"):app.youtube?app.youtube.title:"Готов к монтажу";
+ $("#deps").className=ok?"":"warning";
+ $("#language-row").hidden=!d.asr;
+ const q=$("#queues");q.replaceChildren();q.hidden=!app.queues.length;
+ if(!app.queues.includes(selected))selected=app.queues[0]||"";
+ app.queues.forEach(x=>{const m=/_(\d{4})(\d\d)(\d\d)_(\d\d)(\d\d)/.exec(x);q.add(new Option(m?`${m[3]}.${m[2]}, ${m[4]}:${m[5]}`:x,x,x===selected,x===selected));});
+ settings();source();
+ return app;
 }
-async function waitJob(id,selectResult=true){
- watching=true;try{
-  for(;;){
-    const data=await api("/api/state"),j=data.jobs[id];
-    if(!j)throw Error("Не найдена задача. Перезапусти программу.");
-    $("#progress").textContent=j.message;
-    if(j.state==="failed"){await refresh();if(selected)await showQueue();throw Error(j.message);}
-    if(j.state==="done"){
-      if(selectResult&&j.result?.episode){selected=j.result.episode;chosen.clear();dirty.clear();view("library");}
-      await refresh();if(selected)await showQueue();
-      const completed=j.result?.count!==undefined?`Готово роликов: ${j.result.count}`:j.result?.publish_at?`Дата выхода: ${j.result.publish_at}`:"Готово.";
-      const partial=j.result?.partial||0, text=partial?completed+` · не удалось собрать: ${partial}. Причины в списке.`:completed;
-      status(text,!!partial);$("#progress").textContent=completed;
-      return j.result;
-    }
-    await new Promise(r=>setTimeout(r,700));
-  }
- }finally{watching=false;}
+async function waitJob(id){
+ watching=true;try{for(;;){
+  const j=(await api("/api/state")).jobs[id];
+  if(!j)throw Error("Задача прервана. Запусти её снова.");
+  if(j.state==="failed"){await refresh();await showQueue();throw Error(j.message);}
+  if(j.state==="done"){if(j.result?.episode)selected=j.result.episode;await refresh();await showQueue();rest();return j.result||{};}
+  working(j.message);await new Promise(r=>setTimeout(r,700));
+ }}finally{watching=false;}
 }
-function wrap(fn){return async e=>{e.preventDefault();if(busy)return;locks(true);status("");try{await fn(e);}catch(x){status(x.message,true);$("#progress").textContent="Проверь сообщение об ошибке.";}finally{locks(false);}};}
+function count(n,one,few,many){const a=n%10,b=n%100;return n+" "+(a===1&&b!==11?one:a>1&&a<5&&(b<12||b>14)?few:many);}
+const clips=n=>count(n,"ролик","ролика","роликов");
+function finished(r){
+ dirty.clear();view("library");
+ const parts=[r.count?"Готово: "+clips(r.count):"Подходящих сцен не нашлось"];
+ if(r.partial)parts.push("не собрано "+r.partial);
+ if(r.saved)parts.push("в галерее "+r.saved);
+ if(r.published)parts.push("отправлено на YouTube "+r.published);
+ status(parts.join(", ")+"."+(r.notice?" "+r.notice:""),!!(r.notice||r.partial||!r.count));
+}
+
+function when(iso){return new Date(iso).toLocaleString("ru",{day:"numeric",month:"long",hour:"2-digit",minute:"2-digit"});}
+function plan(){const s=app.settings||{};return s.mode==="now"?"сразу для всех":s.mode==="private"?"приватно":"по расписанию "+(s.times||[]).join(", ");}
+function needChannel(){if(app.youtube&&app.settings.kids!==null&&app.settings.synthetic!==null)return false;view("channel");status(app.youtube?"Ответь на два вопроса YouTube внизу.":"Подключи канал, это нужно один раз.");return true;}
+function publish(list,button){button.onclick=()=>{
+ if(busy||needChannel())return;
+ if(app.settings.mode==="now"&&!confirm(`Опубликовать для всех прямо сейчас: ${clips(list.length)}?`))return;
+ wrap(async()=>{unsaved();const r=await waitJob((await api("/api/publish",{episode:selected,clips:list})).job);status(`Отправлено на YouTube: ${r.published}.`);})();
+};}
 function media(name,clip){return `/media/${encodeURIComponent(selected)}/${encodeURIComponent(clip)}/${name}?key=${encodeURIComponent(key)}`;}
-function link(url,label){const a=node("a",label);a.href=url;a.target="_blank";a.rel="noopener noreferrer";return a;}
-function label(text,field){const n=node("label",text);n.append(field);return n;}
-function btn(text){const b=node("button",text);b.type="button";b.dataset.lock="";b.disabled=busy;return b;}
-function scheduleActions(r){
- const wrapEl=node("div",null,"actions");
- if(!r.upload)return wrapEl;
- const vid=r.upload.video_id;
- if(!/^[A-Za-z0-9_-]{11}$/.test(vid))return wrapEl;
- wrapEl.append(link("https://studio.youtube.com/video/"+vid+"/edit","Проверить в Studio ↗"));
- if(r.schedule){wrapEl.append(node("span","Запланировано: "+new Date(r.schedule.publish_at).toLocaleString(),"okay"));return wrapEl;}
- if(r.upload.privacy!=="private"||!canSchedule)return wrapEl;
- const dt=node("input");dt.type="datetime-local";dt.setAttribute("aria-label","Местные дата и время выхода");
- const b=btn("Запланировать выход");
- b.onclick=wrap(async()=>{
-  if(dirty.size)throw Error("Сначала сохрани правки.");
-  if(!dt.value)throw Error("Выбери будущую дату и время.");
-  const date=new Date(dt.value);
-  if(!confirm(`Публичный выход ${date.toLocaleString()}. Ты проверил именно этот ролик, права и ограничения в Studio?`))return;
-  const v=await api("/api/schedule",{episode:selected,clip:r.folder,date:date.toISOString(),reviewed:true});
-  await waitJob(v.job);
- });
- wrapEl.append(dt,b);return wrapEl;
-}
-function timestamp(t){
- const seconds=Math.floor(t);
- return Math.floor(seconds/60)+":"+String(seconds%60).padStart(2,"0");
-}
+function link(url,text){const a=node("a",text);a.href=url;a.target="_blank";a.rel="noopener noreferrer";return a;}
+function field(text,input){const n=node("label",text,"field");n.append(input);return n;}
+function btn(text,cls="quiet"){const b=node("button",text,cls);b.type="button";b.dataset.lock="";b.disabled=busy;return b;}
+const studio=id=>"https://studio.youtube.com/video/"+encodeURIComponent(id)+"/edit";
+
 async function showQueue(){
+ const root=$("#clips");root.replaceChildren();$("#empty").hidden=!!selected;$("#bulk").hidden=true;
+ if(!selected)return;
  queueData=await api("/api/queue?episode="+encodeURIComponent(selected));
- const root=$("#clips");root.replaceChildren();
+ const live=queueData.privacy==="local_only",ready=queueData.results.filter(r=>r.state==="ready_for_review"&&r.meta),fresh=ready.filter(r=>!r.upload&&!r.pending);
  $("#empty").hidden=queueData.results.length>0;
- $("#empty").textContent="Нет подходящих сцен. Можно проверить субтитры или выбрать более широкий отбор.";
- const sources={selected:"SRT вручную",adjacent:"SRT рядом с видео",speech:"распознавание речи"};
- $("#count").textContent=(queueData.results.length?"· "+queueData.results.length:"")+(sources[queueData.subtitle_source]?" · "+sources[queueData.subtitle_source]:"");
- const live=queueData.privacy==="local_only";
- $("#send").hidden=!!android||!live||!queueData.results.some(x=>x.state==="ready_for_review"&&!x.upload&&!x.pending);
+ $("#bulk").hidden=!ready.length;
+ const all=$("#publish-all");all.hidden=!live||!fresh.length;all.textContent="Опубликовать "+clips(fresh.length);publish(fresh.map(r=>r.folder),all);
+ $("#bulk-note").textContent=!live?"Это демо, на канал оно не отправляется.":fresh.length?"Выйдут "+plan()+".":"Все ролики этой серии уже на YouTube.";
+ const unsavedClips=ready.filter(r=>!r.saved);$("#reveal").hidden=!!android&&!unsavedClips.length;$("#reveal").textContent=android?"Сохранить в галерею":"Открыть папку";
  for(const r of queueData.results){
-  const card=node("article",null,queueData.look==="zyablick"?"clip square":"clip"),top=node("div",null,"top");
-  top.append(node("h3",r.meta?.title||r.folder),node("span",r.pending?"Нужно сверить Studio":r.upload?"Приватная загрузка":okText[r.state]||r.state,"chip"));card.append(top);
-  if(r.reason){card.append(node("p",r.reason,"warning"));root.append(card);continue;}
-  if(!r.meta){root.append(card);continue;}
-  if(r.source_spans?.length)card.append(node("p","Из исходника: "+r.source_spans.map(([a,b])=>timestamp(a)+"–"+timestamp(b)).join(" · ")));
-  for(const w of r.warnings||[])card.append(node("p","Проверь: "+w,"warning"));
-  const grid=node("div",null,"body"),video=node("video");
-  video.controls=true;video.preload="none";video.playsInline=true;video.src=media("Short_Final.mp4",r.folder);
-  const form=node("form");
-  const title=node("input");title.value=r.meta.title;title.maxLength=100;title.required=true;title.spellcheck=true;
-  const desc=node("textarea");desc.value=r.meta.description;desc.maxLength=5000;
-  const tags=node("input");tags.value=(r.meta.tags||[]).join(", ");
-  const variants=node("select");variants.add(new Option("Выбрать другой заголовок",""));(r.meta.title_candidates||[]).forEach(x=>variants.add(new Option(x,x)));
-  variants.onchange=()=>{if(variants.value){title.value=variants.value;dirty.add(r.folder);}};
-  const actions=node("div",null,"actions");
-  actions.append(link(media("Short.srt",r.folder),"Субтитры SRT ↗"),link(media("YouTube.json",r.folder),"Метаданные JSON ↗"));
+  const card=node("article",null,queueData.look==="zyablick"?"clip square":"clip");root.append(card);
+  if(!r.meta||r.reason){card.append(node("h3",r.folder.replace("Short_0","Ролик ").replace("Short_","Ролик ")),node("p",r.reason||(r.state==="rendering"?"Собирается":"Не готов"),r.reason?"warning":"state"));continue;}
+  const video=node("video");video.controls=true;video.preload="metadata";video.playsInline=true;video.src=media("Short_Final.mp4",r.folder)+"#t=0.1";
+  const h=node("h3",r.meta.title),state=node("p",r.pending?"Загрузка прервалась в конце. Проверь ролик в Studio.":r.schedule?"Выйдет "+when(r.schedule.publish_at):r.upload?(r.upload.privacy==="public"?"Опубликован":"На канале, приватно"):r.saved?"В галерее":"Готов",r.upload?"state good":r.pending?"warning":"state");
+  card.append(video,h,state);
+  for(const w of r.warnings||[])card.append(node("p",w,"warning"));
+  const row=node("div",null,"row");card.append(row);
+  if(live&&!r.upload&&!r.pending){const p=btn("Опубликовать","go");publish([r.folder],p);row.append(p);}
+  if(r.pending){const again=btn("В Studio его нет, повторить");again.onclick=wrap(async()=>{await api("/api/retry",{episode:selected,clip:r.folder});await showQueue();});row.append(again);}
   if(android){
-    const save=btn("Сохранить в галерею"),share=btn("Поделиться");
-    save.onclick=wrap(async()=>{await onPhone("saveClip",selected,r.folder);status("Сохранено в галерею: Movies/Zyabick.");});
-    share.onclick=wrap(()=>onPhone("shareClip",selected,r.folder));
-    actions.prepend(save,share);
+   if(!r.saved){const s=btn("В галерею");s.onclick=wrap(async()=>{await onPhone("saveClip",selected,r.folder);await showQueue();status("Сохранено в Movies/Zyabick.");});row.append(s);}
+   const s=btn("Поделиться");s.onclick=wrap(()=>onPhone("shareClip",selected,r.folder));row.append(s);
   }
-  if(!r.pending&&!r.upload){
-    const save=btn("Сохранить правки");save.type="submit";actions.prepend(save);
-    const check=node("input");check.type="checkbox";check.checked=chosen.has(r.folder);
-    check.onchange=()=>{if(check.checked)chosen.add(r.folder);else chosen.delete(r.folder);};
-    const c=label("Выбрать для приватной загрузки",check);c.className="check";if(live&&!android)actions.append(c);
-    form.oninput=e=>{if([title,desc,tags].includes(e.target))dirty.add(r.folder);};
-    form.onsubmit=wrap(async()=>{
-      await api("/api/edit",{episode:selected,clip:r.folder,title:title.value,description:desc.value,tags:tags.value.split(",").map(x=>x.trim()).filter(Boolean)});
-      dirty.delete(r.folder);top.querySelector("h3").textContent=title.value;if(!dirty.size)await showQueue();status("Правки сохранены.");
-    });
-  }else{[title,desc,tags,variants].forEach(x=>x.disabled=true);}
-  form.append(label("Название",title),variants,label("Описание и хэштеги",desc),label("Теги через запятую",tags),actions,scheduleActions(r));
-  grid.append(video,form);card.append(grid);root.append(card);
+  const more=node("details"),form=node("form"),sent=!!(r.upload||r.pending);more.append(node("summary",sent?"Подробности":"Изменить текст"),form);card.append(more);
+  const title=node("input"),desc=node("textarea"),tags=node("input"),variants=node("select");
+  title.value=r.meta.title;title.maxLength=100;title.required=true;title.spellcheck=true;desc.value=r.meta.description;desc.maxLength=5000;tags.value=(r.meta.tags||[]).join(", ");
+  variants.add(new Option("Другие варианты",""));(r.meta.title_candidates||[]).forEach(x=>variants.add(new Option(x,x)));
+  variants.onchange=()=>{if(variants.value){title.value=variants.value;dirty.add(r.folder);}};
+  form.append(field("Название",title));if(variants.length>2)form.append(variants);form.append(field("Описание",desc),field("Теги",tags));
+  if(sent)[title,desc,tags,variants].forEach(x=>x.disabled=true);
+  else{
+   const s=btn("Сохранить текст");s.type="submit";form.append(s);
+   form.oninput=e=>{if([title,desc,tags].includes(e.target))dirty.add(r.folder);};
+   form.onsubmit=wrap(async()=>{await api("/api/edit",{episode:selected,clip:r.folder,title:title.value,description:desc.value,tags:tags.value.split(",").map(x=>x.trim()).filter(Boolean)});dirty.delete(r.folder);if(!dirty.size)await showQueue();else h.textContent=title.value;status("Текст сохранён.");});
+  }
+  const links=node("div",null,"links");links.append(link(media("Short.srt",r.folder),"Субтитры SRT"),link(media("YouTube.json",r.folder),"Тексты JSON"));
+  if(r.upload&&/^[\w-]{11}$/.test(r.upload.video_id))links.prepend(link(studio(r.upload.video_id),"Открыть в Studio"));
+  form.append(links);
  }
 }
-const uploader=$("#video"),drop=$("#drop");
-let automaticTitle="",phoneSrt=null;
-const srtInput=$("#srt"),sidecar=$("#sidecar");
-function subtitleStatus(){
- const file=srtInput.files[0];
- $("#sidecar-row").hidden=!nativeVideo?.sidecar||!!file;
- $("#add-srt").hidden=!(nativeVideo||localVideo)||!!file||!!phoneSrt||!!(nativeVideo?.sidecar&&sidecar.checked);
- $("#subtitle-status").textContent=file?"Субтитры: "+file.name+" (вручную)"
-    :phoneSrt?"✓ Субтитры: "+phoneSrt.name
-    :nativeVideo?.sidecar&&sidecar.checked?"Субтитры рядом с видео: "+nativeVideo.sidecar
-    :nativeVideo||localVideo?(android?"Добавь SRT к этому видео.":"Субтитры: распознавание речи или SRT вручную.")
-    :"Субтитры: выбери видео.";
-}
-function changeSource(clear){
- if(clear)srtInput.value="";
- sidecar.checked=!!nativeVideo?.sidecar;
- subtitleStatus();
-}
-srtInput.onchange=subtitleStatus;
-$("#add-srt").onclick=()=>android?pickOnPhone():srtInput.click();
-sidecar.onchange=subtitleStatus;
 
-function setFilename(fileName){
- $("#filename").textContent=fileName||(android?"Выбери видео и SRT":"Выбери видео");
- const title=$("#make").elements.title;
- if(fileName&&(!title.value.trim()||title.value===automaticTitle)){
-  automaticTitle=fileName.replace(/\.[^.]+$/,"").slice(0,120);
-  title.value=automaticTitle;
- }
+function subtitles(){return srtInput.files[0]?.name||phoneSrt?.name||(nativeVideo?.sidecar&&sidecar.checked?nativeVideo.sidecar:"");}
+function canGo(){$("#go").disabled=busy||!(nativeVideo||localVideo)||!(subtitles()||app.dependencies?.asr);}
+function source(){
+ const video=nativeVideo||localVideo,srt=subtitles(),asr=!!app.dependencies?.asr;
+ $("#files").hidden=!video&&!srt;$("#filename").textContent=video?.name||"не выбрано";
+ $("#subtitle-status").textContent=srt||(asr?"распознаю речь сам":"нужен файл SRT");
+ $("#add-srt").hidden=!!srt||!video;$("#sidecar-row").hidden=!nativeVideo?.sidecar||!!srtInput.files[0];
+ stage.classList.toggle("full",!!video);
+ if(!stage.classList.contains("work"))caption(video?make.elements.title.value.trim()||"ГОТОВО К МОНТАЖУ":srt?"ТЕПЕРЬ ВЫБЕРИ ВИДЕО":asr?"ВЫБЕРИ ВИДЕО":"ВЫБЕРИ ВИДЕО И SRT");
+ const s=app.settings||{};
+ $("#plan-note").textContent=[android&&s.save?"сохраню в галерею":"",s.auto&&app.youtube?"опубликую "+plan():""].filter(Boolean).join(", ").replace(/^./,c=>"После монтажа "+c);
+ canGo();
 }
-function name(){const f=uploader.files[0], hadSource=!!(nativeVideo||localVideo);nativeVideo=null;phoneSrt=null;localVideo=f||null;setFilename(f?.name);changeSource(hadSource);}
-
-$("#pick").onclick=async()=>{
- if(android)return pickOnPhone();
+function titled(name){
+ const title=make.elements.title;
+ if(name&&(!title.value.trim()||title.value===automaticTitle)){automaticTitle=name.replace(/\.[^.]+$/,"").replace(/[._]+/g," ").trim().slice(0,120);title.value=automaticTitle;}
+}
+function picked(video,native){
+ nativeVideo=native?video:null;localVideo=native?null:video;srtInput.value="";phoneSrt=null;sidecar.checked=!!nativeVideo?.sidecar;titled(video?.name);source();
+}
+async function pickOnPhone(){
+ const p=await onPhone("pickVideo");
+ if(p?.video){picked(p.video,true);phoneSrt=p.srt;}else if(p?.srt){phoneSrt=p.srt;srtInput.value="";}
+ rest();
+}
+stage.onclick=async()=>{
+ if(busy)return;
+ if(android)return wrap(async()=>{try{await pickOnPhone();}catch(e){picked(null,true);throw e;}})();
  try{
   if(!window.pywebview?.api?.pick_video){uploader.click();return;}
-  const pick=await window.pywebview.api.pick_video(key);
-  if(pick){const hadSource=!!(nativeVideo||localVideo);nativeVideo=pick;localVideo=null;uploader.value="";setFilename(pick.name);changeSource(hadSource);}
+  const p=await window.pywebview.api.pick_video(key);if(p)picked(p,true);
  }catch(e){status(e.message||String(e),true);}
 };
-async function pickOnPhone(){
- if(busy)return;
- locks(true);status("");
- try{
-  const pick=await onPhone("pickVideo");
-  if(pick?.video){const old=!!nativeVideo;nativeVideo=pick.video;phoneSrt=pick.srt;setFilename(nativeVideo.name);changeSource(old);}
-  else if(pick?.srt){phoneSrt=pick.srt;srtInput.value="";subtitleStatus();}
-  if(pick)$("#progress").textContent=nativeVideo?(phoneSrt?"Всё готово: нажми «Собрать Shorts»":"Видео готово, добавь SRT"):"Теперь выбери видео";
- }catch(e){
-  // The previous copy is dropped when a new one starts.
-  nativeVideo=null;phoneSrt=null;setFilename("");changeSource(false);
-  status(e.message,true);$("#progress").textContent="Проверь сообщение об ошибке.";
- }finally{locks(false);}
-}
-uploader.onchange=name;
-$("#look").onchange=e=>{
- const square=e.target.value==="zyablick";
- $("#make").elements.seconds.value=square?32:44;
- $("#crop-row").hidden=square;
-};
-drop.ondragover=e=>{e.preventDefault();drop.classList.add("over");};
-drop.ondragleave=()=>drop.classList.remove("over");
-drop.ondrop=e=>{e.preventDefault();drop.classList.remove("over");if(!busy&&e.dataTransfer.files.length){uploader.files=e.dataTransfer.files;name();}};
+uploader.onchange=()=>{if(uploader.files[0])picked(uploader.files[0],false);uploader.value="";};
+$("#add-srt").onclick=()=>android?stage.onclick():srtInput.click();
+srtInput.onchange=source;sidecar.onchange=source;make.elements.title.oninput=source;
+stage.ondragover=e=>e.preventDefault();
+stage.ondrop=e=>{e.preventDefault();if(busy)return;const f=[...e.dataTransfer.files],v=f.find(x=>!/\.srt$/i.test(x.name)),s=f.find(x=>/\.srt$/i.test(x.name));if(v)picked(v,false);if(s){const d=new DataTransfer();d.items.add(s);srtInput.files=d.files;source();}};
+$("#look").onchange=e=>{const square=e.target.value==="zyablick";make.elements.seconds.value=square?32:44;$("#crop-row").hidden=square;$("#stage-top").textContent=square?"1:1 · 60 к/с · 32 с":"9:16 · 30 к/с · 44 с";};
+make.onsubmit=wrap(async()=>{
+ unsaved();view("create");
+ const form=new FormData(make),srt=srtInput.files[0],useSidecar=!!(nativeVideo?.sidecar&&sidecar.checked&&!srt);
+ const videoId=nativeVideo?.id||await send(localVideo),srtId=srt?await send(srt):phoneSrt?.id||"";
+ const r=await waitJob((await api("/api/process",{...Object.fromEntries(form),video:videoId,srt:srtId,sidecar:useSidecar,rights:true,mute:form.has("mute"),crop:form.has("crop")})).job);
+ picked(null,true);make.elements.title.value="";source();finished(r);
+});
+$("#demo").onclick=wrap(async()=>{unsaved();scrollTo(0,0);finished(await waitJob((await api("/api/demo",{})).job));});
 $("#reveal").onclick=wrap(async()=>{
- if(android){
-  const ready=queueData.results.filter(x=>x.state==="ready_for_review");
-  if(!ready.length)throw Error("В этой серии нет готовых роликов.");
-  for(const [i,r] of ready.entries()){$("#progress").textContent=`Сохраняю ${i+1} из ${ready.length}`;await onPhone("saveClip",selected,r.folder);}
-  $("#progress").textContent="Готов к работе";status(`Сохранено в галерею: ${ready.length}. Папка Movies/Zyabick.`);return;
- }
- await api("/api/reveal",{episode:selected});status("Папка открывается.");});
-$("#demo").onclick=wrap(async()=>{
- if(dirty.size)throw Error("Сначала сохрани правки.");
- const r=await api("/api/demo",{});await waitJob(r.job);
+ if(!android){await api("/api/reveal",{episode:selected});return;}
+ const list=queueData.results.filter(r=>r.state==="ready_for_review"&&!r.saved);
+ for(const [i,r] of list.entries()){working(`Сохраняю ${i+1} из ${list.length}`);await onPhone("saveClip",selected,r.folder);}
+ rest();await showQueue();status(`Сохранено в Movies/Zyabick: ${clips(list.length)}.`);
 });
-$("#make").onsubmit=wrap(async e=>{
- const form=new FormData(e.target),file=localVideo||uploader.files[0],srt=srtInput.files[0],useSidecar=!!(nativeVideo?.sidecar&&sidecar.checked&&!srt);
- if(!file&&!nativeVideo)throw Error("Укажи видео.");
- const d=await api("/api/state");if(!d.dependencies.ffmpeg||!d.dependencies.ffprobe)throw Error("Сначала установи FFmpeg / FFprobe. Инструкция в README.");
- if(!srt&&!phoneSrt&&!useSidecar&&!d.dependencies.asr)throw Error(android?"Выбери файл SRT с субтитрами: распознавания речи в версии для Android нет.":"Нужен SRT или автоматическое распознавание. Для распознавания запусти ENABLE-EXTRAS.cmd.");
- if(form.has("mute")&&!srt&&!phoneSrt&&!useSidecar)throw Error("При отключении звука приложи SRT.");
- if(dirty.size)throw Error("Сначала сохрани правки в открытой очереди.");
- const videoId=nativeVideo?.id||await pickFile(file),srtId=srt?await pickFile(srt):phoneSrt?.id||"";
- const r=await api("/api/process",{...Object.fromEntries(form),video:videoId,srt:srtId,sidecar:useSidecar,rights:true,mute:form.has("mute"),crop:form.has("crop")});
- await waitJob(r.job);
- uploader.value="";name();
+$("#queues").onchange=wrap(async e=>{const next=e.target.value;if(dirty.size){e.target.value=selected;unsaved();}selected=next;await showQueue();});
+
+const auto=$("#auto"),field$=n=>auto.querySelector(`[name=${n}]`);
+function settings(){
+ const s=app.settings;$("#linked").hidden=!app.youtube;$("#connect").hidden=!!app.youtube;$("#channel-name").textContent=app.youtube?.title||"";
+ $("#save-row").hidden=!android;field$("save").checked=s.save;field$("auto").checked=s.auto;
+ auto.querySelector(`[value=${s.mode}]`).checked=true;$("#times-row").hidden=s.mode!=="schedule";
+ if(document.activeElement!==field$("times"))field$("times").value=s.times.join(", ");
+ for(const k of ["kids","synthetic"])field$(k).value=s[k]===null?"":s[k]?"yes":"no";
+ $("#mode-note").textContent={schedule:"Ролики сразу загрузятся приватно и выйдут по одному в каждое время. До выхода YouTube успеет проверить авторские права, а ты — посмотреть ролик в Studio.",now:"Ролики станут видны всем сразу после загрузки.",private:"Ролики загрузятся, но увидишь их только ты."}[s.mode];
+}
+auto.onchange=async e=>{
+ const n=e.target.name,v=e.target.type==="checkbox"?e.target.checked:n==="times"?e.target.value.split(/[,;\s]+/).filter(Boolean):n==="mode"?e.target.value:e.target.value===""?null:e.target.value==="yes";
+ try{
+  if(n==="auto"&&v&&app.settings.mode==="now"&&!confirm("Каждый собранный ролик сразу увидят все. Включить?"))throw null;
+  if(v!==null){await api("/api/settings",{[n]:v});document.activeElement.blur?.();}
+ }catch(x){if(x)status(x.message,true);}
+ await refresh();if(selected&&!dirty.size)await showQueue();
+};
+$("#client-pick").onclick=()=>$("#client").click();
+$("#client").onchange=e=>{$("#client-pick").textContent=e.target.files[0]?.name||"Выбрать скачанный JSON";};
+$("#connect").onsubmit=wrap(async()=>{
+ const f=$("#client").files[0];if(!f)throw Error("Сначала выбери скачанный JSON.");
+ const r=await waitJob((await api("/api/youtube",{client:await send(f)})).job);$("#client").value="";$("#client-pick").textContent="Выбрать скачанный JSON";status("Канал подключён: "+r.channel);
 });
-$("#queues").onchange=async e=>{if(busy||dirty.size){e.target.value=selected;if(dirty.size)status("Сначала сохрани изменения в открытой очереди.",true);return;}selected=e.target.value;chosen.clear();try{if(selected)await showQueue();}catch(x){status(x.message,true);}};
-$("#connect").onsubmit=wrap(async e=>{
- const f=new FormData(e.target);
- if(dirty.size)throw Error("Сначала сохрани правки.");
- if(!/^[A-Za-z0-9_-]{24}$/.test(f.get("channel_id"))||!f.get("channel_id").startsWith("UC"))throw Error("Введи Channel ID, который начинается с UC.");
- const d=await api("/api/state");if(!d.dependencies.youtube)throw Error("Для поддержки YouTube запусти ENABLE-EXTRAS.cmd.");
- const client=await pickFile($("#client").files[0]);
- const r=await api("/api/connect",{client,channel_id:f.get("channel_id"),schedule_access:f.has("schedule_access")});
- await waitJob(r.job,false);
-});
-$("#send").onsubmit=wrap(async e=>{
- if(!chosen.size)throw Error("Отметь хотя бы один ролик.");
- if(dirty.size)throw Error("Сначала сохрани правки.");
- const form=new FormData(e.target),list=[...chosen].map(x=>Number(x.substring(6))).sort((a,b)=>a-b);
- if(!["yes","no"].includes(form.get("kids"))||!["yes","no"].includes(form.get("synthetic")))throw Error("Укажи аудиторию и наличие синтетических материалов.");
- if(!confirm(`Загрузить приватно на Zyablick: ${list.join(", ")}? Я проверил ролики, права и метаданные.`))return;
- const r=await api("/api/upload",{episode:selected,indexes:list,reviewed:true,kids:form.get("kids")==="yes",synthetic:form.get("synthetic")==="yes"});
- await waitJob(r.job);
-});
-(async()=>{try{const d=await refresh();if(d.active&&!watching){locks(true);try{await waitJob(d.active);}finally{locks(false);}}else if(selected)await showQueue();}catch(x){status(x.message,true);}})();
+$("#forget").onclick=wrap(async()=>{if(!confirm("Отключить канал? Уже загруженные ролики останутся на YouTube."))return;await api("/api/youtube/forget",{});await refresh();});
+
+(async()=>{try{await refresh();if(app.active&&!watching){locks(true);try{const r=await waitJob(app.active);if(r.count!==undefined)finished(r);}finally{locks(false);}}else await showQueue();}catch(x){rest();status(x.message,true);}})();

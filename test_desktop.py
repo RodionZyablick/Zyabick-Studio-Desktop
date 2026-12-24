@@ -19,7 +19,7 @@ class Desktop(unittest.TestCase):
         p.feed(Path('ui/index.html').read_text(encoding='utf-8'))
         self.assertEqual(set(p.screens),{'create','library','channel'})
         self.assertEqual(len(p.ids),len(set(p.ids)))
-        for x in ('make','video','pick','drop','clips','connect','send','demo','progress','crumb'):
+        for x in ('make','video','pick','srt','go','clips','connect','publish-all','auto','demo','progress','notification'):
             self.assertIn(x,p.ids)
     def test_native_pick_preserves_original(self):
         with tempfile.TemporaryDirectory() as root:

@@ -1,16 +1,26 @@
 package com.zyabick.studio;
 
+import android.content.ContentResolver;
+import android.content.ContentValues;
 import android.content.Context;
+import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.net.Uri;
+import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.MediaStore;
 
 import com.chaquo.python.PyException;
 import com.chaquo.python.PyObject;
 import com.chaquo.python.Python;
 import com.chaquo.python.android.AndroidPlatform;
 
+import java.io.File;
+import java.io.IOException;
+import java.io.OutputStream;
 import java.lang.ref.WeakReference;
+import java.nio.file.Files;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -93,6 +103,35 @@ final class Engine {
 
         public void jobFinished(int count) {
             JobService.finish(app, count);
+        }
+
+        /** Google sign-in page in the phone's own browser. */
+        public void openUrl(String url) {
+            app.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        }
+
+        /** Puts a finished clip into Movies/Zyabick. Works with the screen off too. */
+        public void saveVideo(String path, String title) throws IOException {
+            String name = title.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]", " ").replaceAll("\\s+", " ").trim();
+            ContentValues values = new ContentValues();
+            values.put(MediaStore.Video.Media.DISPLAY_NAME, (name.isEmpty() ? "Short" : name) + ".mp4");
+            values.put(MediaStore.Video.Media.MIME_TYPE, "video/mp4");
+            values.put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/Zyabick");
+            values.put(MediaStore.Video.Media.IS_PENDING, 1);
+            ContentResolver resolver = app.getContentResolver();
+            Uri target = resolver.insert(MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values);
+            if (target == null) throw new IOException("Галерея недоступна.");
+            try {
+                try (OutputStream out = resolver.openOutputStream(target)) {
+                    Files.copy(new File(path).toPath(), out);
+                }
+                values.clear();
+                values.put(MediaStore.Video.Media.IS_PENDING, 0);
+                resolver.update(target, values, null, null);
+            } catch (IOException | RuntimeException e) {
+                resolver.delete(target, null, null);
+                throw e;
+            }
         }
 
         public void copyProgress(int percent) {

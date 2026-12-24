@@ -6,7 +6,6 @@ import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.ContentResolver;
-import android.content.ContentValues;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
@@ -15,9 +14,7 @@ import android.graphics.Insets;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
-import android.os.Environment;
 import android.os.ParcelFileDescriptor;
-import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.view.Gravity;
 import android.view.View;
@@ -42,8 +39,6 @@ import org.json.JSONObject;
 import java.io.File;
 import java.io.FileNotFoundException;
 import java.io.IOException;
-import java.io.OutputStream;
-import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -191,31 +186,6 @@ public final class MainActivity extends Activity {
                 : Engine.call("pick", file.detachFd(), size, name(uri), type == null ? "" : type);
     }
 
-    private String saveToGallery(String episode, String clip) throws IOException, JSONException {
-        JSONObject info = new JSONObject(Engine.call("clip_file", episode, clip, "Short_Final.mp4"));
-        String title = info.getString("title").replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]", " ").replaceAll("\\s+", " ").trim();
-        ContentValues values = new ContentValues();
-        values.put(MediaStore.Video.Media.DISPLAY_NAME, (title.isEmpty() ? clip : title) + ".mp4");
-        values.put(MediaStore.Video.Media.MIME_TYPE, "video/mp4");
-        values.put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/Zyabick");
-        values.put(MediaStore.Video.Media.IS_PENDING, 1);
-        ContentResolver resolver = getContentResolver();
-        Uri target = resolver.insert(MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values);
-        if (target == null) throw new IOException("Галерея недоступна.");
-        try {
-            try (OutputStream out = resolver.openOutputStream(target)) {
-                Files.copy(new File(info.getString("path")).toPath(), out);
-            }
-            values.clear();
-            values.put(MediaStore.Video.Media.IS_PENDING, 0);
-            resolver.update(target, values, null, null);
-        } catch (IOException | RuntimeException e) {
-            resolver.delete(target, null, null);
-            throw e;
-        }
-        return "true";
-    }
-
     private void share(String call, String episode, String clip, String name) {
         Engine.run(() -> Engine.call("clip_file", episode, clip, name), (value, error) -> {
             if (error == null) {
@@ -275,7 +245,7 @@ public final class MainActivity extends Activity {
 
         @JavascriptInterface
         public void saveClip(String call, String episode, String clip) {
-            Engine.run(() -> saveToGallery(episode, clip), (value, error) -> reply(call, value, error));
+            Engine.run(() -> Engine.call("save_clip", episode, clip), (value, error) -> reply(call, value, error));
         }
 
         @JavascriptInterface

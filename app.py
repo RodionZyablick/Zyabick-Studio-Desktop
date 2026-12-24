@@ -7,7 +7,7 @@ from datetime import datetime
 from importlib.util import find_spec
 import argparse, hmac, json, os, re, secrets, shutil, stat, subprocess, sys, threading, time, webbrowser
 
-import autocut, episode, studio, styles, titles, batch_upload, schedule_release
+import autocut, episode, studio, styles, titles, youtube, batch_upload, schedule_release
 from upload_private import selected_channel
 
 HOME = Path(__file__).resolve().parent
@@ -21,6 +21,7 @@ EXT = frozenset('.mp4 .mkv .mov .avi .m4v .webm .ts .srt .json'.split())
 MEDIA = {'Short_Final.mp4':'video/mp4','Short.srt':'application/x-subrip','YouTube.txt':'text/plain; charset=utf-8',
          'YouTube.json':'application/json'}
 GB = 1024**3
+SETTINGS = {'save':True,'auto':False,'mode':'schedule','times':['12:00','16:00','20:00'],'kids':None,'synthetic':None}
 MAX_SRT_BYTES = 32*1024**2
 
 def adjacent_srt(video):
@@ -62,6 +63,10 @@ class Desk:
         self.api=None
         self.channel=None
         self.can_schedule=False
+        self.account=youtube.Account(self.root/'.youtube.json')
+        self.settings=dict(SETTINGS)
+        try:self.settings.update({k:v for k,v in read_json(self.root/'.settings.json').items() if k in SETTINGS})
+        except (OSError,ValueError,AttributeError):pass
         self.recover()
 
     def recover(self):
@@ -110,7 +115,7 @@ class Desk:
 
     def state(self):
         with self.lock:
-            return {'dependencies':self.dep(),'active':self.active,'jobs':self.jobs.copy(),
+            return {'settings':self.settings,'youtube':self.account.channel,'dependencies':self.dep(),'active':self.active,'jobs':self.jobs.copy(),
                     'queues':[x.name for x in sorted(self.root.glob('Episode_*'),reverse=True) if EP.fullmatch(x.name) and (x/'queue.json').is_file()][:80],
                     'channel':{'id':self.channel['id'],'title':self.channel['snippet']['title'],'can_schedule':self.can_schedule} if self.channel else None}
 
@@ -120,7 +125,7 @@ class Desk:
         for r in info['results']:
             try:q=self.clip(name,r['folder'],ready=False)
             except ValueError:continue
-            for filename,key in [('YouTube.json','meta'),('upload-receipt.json','upload'),('publish-receipt.json','schedule')]:
+            for filename,key in [('YouTube.json','meta'),('upload-receipt.json','upload'),('publish-receipt.json','schedule'),('saved.json','saved')]:
                 fp=q/filename
                 if fp.is_file() and fp.resolve().parent==q:r[key]=read_json(fp)
             r['pending']=(q/'upload-pending.json').exists()
@@ -230,10 +235,98 @@ class Desk:
             data['source']=src[1]
             data['subtitle_source']=subtitle_source
             episode.write_json(dest/'queue.json',data)
-            return {'episode':dest.name,'count':count,
+            return {**self.after(dest,report),'episode':dest.name,'count':count,
                     'partial':sum(row.get('state') in {'failed','needs_subtitles'} for row in data['results'])}
         return self.new_job('Анализирую видео…',workfn,[x for x in [key,srtkey] if x],
                             keep_on_failure=(key,) if key in self.native_inputs else ())
+
+    # Automation: what happens to finished clips without another tap.
+    def open_url(self,url):webbrowser.open(url)
+    def keep(self,path,title):
+        """Copy a finished clip outside the program. On a PC the export folder is already open to the user."""
+        return False
+    def ready(self,dest,clips=None):
+        for row in read_json(dest/'queue.json')['results']:
+            folder=dest/row['folder']
+            if row['state']=='ready_for_review' and (clips is None or row['folder'] in clips):
+                yield folder,read_json(folder/'YouTube.json')
+    def save_clip(self,folder,meta):
+        if self.keep(folder/'Short_Final.mp4',meta['title']):
+            episode.write_json(folder/'saved.json',{'at':datetime.now().astimezone().isoformat(timespec='seconds')})
+            return True
+        return False
+    def after(self,dest,report):
+        """Save and publish as the settings say. A finished montage is never lost because of a network error."""
+        done={}
+        if self.settings['save']:
+            try:done['saved']=sum(self.save_clip(*clip) for clip in self.ready(dest))
+            except Exception as e:done['notice']='Не удалось сохранить в галерею: '+public_error(e)
+        if self.settings['auto'] and self.account.channel:
+            try:done['published']=self.send(dest,None,report)
+            except Exception as e:done['notice']=public_error(e)
+        return done
+    def configure(self,b):
+        new=dict(self.settings)
+        for k in ('save','auto'):
+            if k in b:new[k]=b[k] is True
+        if 'mode' in b:
+            if b['mode'] not in ('schedule','now','private'):raise ValueError('Неизвестный способ публикации.')
+            new['mode']=b['mode']
+        if 'times' in b:new['times']=youtube.times(b['times'] if isinstance(b['times'],list) else [])
+        for k in ('kids','synthetic'):
+            if k in b:
+                if type(b[k])!=bool:raise ValueError('Ответь на оба вопроса YouTube о ролике.')
+                new[k]=b[k]
+        if new['auto'] and not self.account.channel:raise ValueError('Сначала подключи канал YouTube.')
+        if new['auto'] and None in (new['kids'],new['synthetic']):raise ValueError('Сначала ответь на вопросы YouTube о роликах.')
+        episode.write_json(self.root/'.settings.json',new)
+        self.settings=new
+    def yt_connect(self,b):
+        key,client=self.given(b,'client',allow={'.json'})
+        def run(report):
+            report('Войди в Google в открывшемся браузере, затем вернись сюда.')
+            return {'channel':self.account.connect(client[0],self.open_url)['title']}
+        return self.new_job('Открываю вход Google…',run,[key])
+    def yt_disconnect(self,b):
+        if self.active:raise ValueError('Дождись завершения текущей задачи.')
+        self.account.disconnect()
+        self.configure({'auto':False})
+    def publish(self,b):
+        dest=self.ep(b.get('episode'));clips=b.get('clips')
+        if clips is not None and (not isinstance(clips,list) or not all(isinstance(c,str) and SHORT.fullmatch(c) for c in clips)):raise ValueError('Выбери ролики.')
+        if not self.account.channel:raise ValueError('Сначала подключи канал YouTube.')
+        return self.new_job('Готовлю публикацию…',lambda report:{'episode':dest.name,'published':self.send(dest,clips,report)})
+    def retry(self,b):
+        """The user has looked into Studio and the clip is not there."""
+        if self.active:raise ValueError('Дождись завершения текущей задачи.')
+        (self.clip(b.get('episode'),b.get('clip'))/'upload-pending.json').unlink(missing_ok=True)
+    def send(self,dest,clips,report):
+        s=self.settings
+        if read_json(dest/'queue.json').get('privacy')!='local_only':raise ValueError('Демо не публикуется.')
+        if None in (s['kids'],s['synthetic']):raise ValueError('Ответь на вопросы YouTube о роликах на вкладке «Канал».')
+        batch=[(f,m) for f,m in self.ready(dest,clips) if not (f/'upload-receipt.json').exists() and not (f/'upload-pending.json').exists()]
+        if not batch:raise ValueError('Нет новых роликов для публикации.')
+        taken=[]
+        for p in self.root.glob('Episode_*/Short_*/publish-receipt.json'):
+            try:taken.append(read_json(p)['publish_at'])
+            except (OSError,ValueError,KeyError):continue
+        plan=youtube.slots(len(batch),s['times'],taken) if s['mode']=='schedule' else [None]*len(batch)
+        for n,((folder,meta),when) in enumerate(zip(batch,plan),1):
+            pending=folder/'upload-pending.json'
+            state={'channel_id':self.account.channel['id'],'created_at':datetime.now().astimezone().isoformat(timespec='seconds')}
+            tell=lambda percent,n=n:report(f'Загружаю на YouTube {n} из {len(batch)} · {percent}%')
+            tell(0)
+            with pending.open('x',encoding='utf-8') as f:json.dump(state,f)
+            try:
+                video,privacy=self.account.upload(folder/'Short_Final.mp4',meta,'private' if s['mode']=='private' else 'public',when,s['kids'],s['synthetic'],tell)
+            except youtube.Unknown:raise
+            except BaseException:
+                pending.unlink(missing_ok=True)
+                raise
+            episode.write_json(folder/'upload-receipt.json',{**state,'video_id':video,'privacy':privacy})
+            if when:episode.write_json(folder/'publish-receipt.json',{'video_id':video,'publish_at':when})
+            pending.unlink()
+        return len(batch)
 
     def reveal(self,b):
         dest=self.ep(b['episode'])
@@ -389,6 +482,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             u=urlsplit(self.path);query=parse_qs(u.query);d=self.server.desk
             if self.headers.get('Host')!=self.server.host:raise PermissionError('Неверный адрес.')
+            if u.path=='/caps.ttf':return self.send_file(HOME/'fonts/ZyablickCaps.ttf','font/ttf')
             if u.path in ASSETS:
                 path=UI/ASSETS[u.path]
                 return self.send_file(path,{'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8'}[path.suffix])
@@ -418,7 +512,8 @@ class Handler(BaseHTTPRequestHandler):
             b=json.loads(self.rfile.read(length))
             if not isinstance(b,dict):raise ValueError('Ожидается объект JSON.')
             methods={'/api/process':d.process,'/api/demo':d.demo,'/api/reveal':d.reveal,'/api/edit':d.edit,'/api/connect':d.connect,
-                     '/api/upload':d.upload,'/api/schedule':d.schedule}
+                     '/api/upload':d.upload,'/api/schedule':d.schedule,'/api/settings':d.configure,
+                     '/api/youtube':d.yt_connect,'/api/youtube/forget':d.yt_disconnect,'/api/publish':d.publish,'/api/retry':d.retry}
             if u.path not in methods:raise FileNotFoundError('Действие не найдено.')
             return self.send_json({'job':methods[u.path](b)})
         except (BrokenPipeError,ConnectionResetError):pass

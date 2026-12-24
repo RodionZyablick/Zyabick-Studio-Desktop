@@ -1,38 +1,83 @@
-<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Zyabick Studio</title><link rel="stylesheet" href="/style.css"><script src="/app.js" defer></script></head>
-<body><div class="shell">
-<aside>
-<div class="brand"><svg viewBox="0 0 40 40" aria-hidden="true"><rect x="1" y="1" width="38" height="38" rx="11"/><path d="M13 13h14l-14 14h14m-14-14v4m14 6v4"/></svg><div><strong>Zyabick</strong><span>STUDIO</span></div></div>
-<nav aria-label="Разделы">
-<button class="nav current" data-view="create" aria-pressed="true"><svg viewBox="0 0 24 24"><path d="M4 6h16v12H4zM9 9l5 3-5 3z"/></svg>Монтаж</button>
-<button class="nav" data-view="library" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M6 5h15v14H6zM3 8v11m6-10h8m-8 4h6"/></svg>Ролики</button>
-<button class="nav" data-view="channel" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M9 15l6-6m-4 0 2-2a4 4 0 015 5l-2 2m-3 1-2 2a4 4 0 01-5-5l2-2"/></svg>Канал</button>
-</nav>
-<div class="asidefoot"><span id="mode" class="badge">● Локальный режим</span><span>v0.7.0</span></div></aside>
+<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#0b0b0d"><title>Zyabick Studio</title><link rel="stylesheet" href="/style.css"><script src="/app.js" defer></script></head>
+<body>
+<header class="bar"><b class="logo">ZYABICK</b><span id="deps" role="status">Запускаю…</span></header>
 <main>
-<header class="top"><div>РАБОЧЕЕ ПРОСТРАНСТВО <span>/</span> <b id="crumb">МОНТАЖ</b></div><p id="deps" role="status">Проверяю компоненты…</p></header>
-<div class="scope">
 <section data-screen="create">
-<div class="hero"><div class="sky" aria-hidden="true"><svg viewBox="0 0 780 280" preserveAspectRatio="xMidYMid slice"><defs><linearGradient id="mist" x2="0" y2="1"><stop stop-color="#a28cf2" stop-opacity=".55"/><stop offset="1" stop-color="#281d55" stop-opacity=".9"/></linearGradient></defs><circle cx="567" cy="130" r="72"/><circle cx="567" cy="130" r="95"/><path d="M0 265 108 236 205 250 317 222 392 224 514 178 578 229 637 206 780 263v17H0z" fill="url(#mist)"/><path d="M0 254H780M0 235H780M0 268H780M465 280l102-51 118 51m-60 0-58-51-37 51m225 0-188-51-170 51"/></svg></div>
-<div class="hero-content"><div class="label">ZYABICK / CUT ROOM</div><h1>Новый монтаж</h1><p>1. Выбери видео и SRT · 2. Собери · 3. Сохрани</p></div></div>
-<section class="desk-form"><div class="section-name"><span>01</span><h2>Исходник</h2><button type="button" id="demo" data-lock>Запустить демо</button></div>
 <form id="make">
-<div class="drop" id="drop"><div class="drop-mark" aria-hidden="true">＋</div><div><b id="filename">Выбери видео</b><small>MP4, MKV, MOV · можно перетащить</small></div><button type="button" id="pick" data-lock>Открыть файл</button><input id="video" type="file" accept="video/*,.mkv,.ts" hidden></div>
-<label>Аниме, фильм или сериал<input name="title" placeholder="Название исходника" maxlength="120" required></label>
-<div class="subs"><p id="subtitle-status" role="status">Субтитры: выбери видео.</p><button type="button" id="add-srt" data-lock hidden>Добавить SRT</button></div>
-<label class="check" id="sidecar-row" hidden><input type="checkbox" id="sidecar" data-lock> Использовать SRT рядом с видео</label>
-<details><summary>Дополнительно</summary><div class="form"><label>Стиль<select name="look" id="look"><option value="zyablick">Zyablick · квадрат, субтитры по словам</option><option value="classic">Классический · вертикаль 9:16</option></select></label><label>Герои через запятую<input name="entities" maxlength="200"></label><div class="pair"><label>Язык речи<input name="language" placeholder="Авто, либо ru / ja"></label><label>Макс. роликов<input name="limit" type="number" min="1" max="20" value="8"></label></div><div class="pair"><label>Длина, с<input name="seconds" type="number" min="30" max="45" value="32"></label><label>Отбор<select name="sensitivity"><option value="normal">Обычный</option><option value="strict">Строгий</option><option value="broad">Шире</option></select></label></div><div class="pair"><label>Общий заголовок<input name="event" maxlength="60" spellcheck="true" placeholder="Пусто = из реплик"></label><label>Начать с части №<input name="part" type="number" min="1" max="999" placeholder="Без частей"></label></div><label>Как нарезать<select name="edit_style"><option value="continuous">Цельная сцена</option><option value="montage">Монтаж из трёх фрагментов</option></select></label><label>Готовый SRT исходника<input id="srt" data-lock type="file" accept=".srt"></label><label class="check" id="crop-row" hidden><input name="crop" type="checkbox"> Обрезать кадр по центру</label><label class="check"><input name="mute" type="checkbox"> Убрать звук (нужен SRT)</label></div></details>
-<div class="submit"><button type="submit" data-lock class="primary">Собрать Shorts <span aria-hidden="true">↗</span></button><small>Нажимая «Собрать», ты подтверждаешь права на видео и звук.</small></div></form></section>
-</section>
-<section data-screen="library" hidden>
-<div class="page-head"><div class="label">02 / ПРОСМОТР И ВЫПУСК</div><h1>Ролики <span id="count"></span></h1><p>Просмотри, поправь подписи и выбери, что отправить.</p></div>
-<div class="review-title"><label>Монтаж<select id="queues"><option value="">Пока нет серий</option></select></label><button type="button" id="reveal" data-lock hidden>Папка серии ↗</button></div>
-<div id="empty" class="empty">Здесь появятся собранные видео.</div><div id="clips"></div>
-<form id="send" class="sendbar" hidden><label>Для детей<select name="kids" required><option value="">Выбери</option><option value="yes">Да</option><option value="no">Нет</option></select></label><label>Есть синтетические материалы<select name="synthetic" required><option value="">Выбери</option><option value="yes">Да</option><option value="no">Нет</option></select></label><button data-lock class="primary">Загрузить выбранные приватно</button></form>
-</section>
-<section data-screen="channel" hidden>
-<div class="page-head"><div class="label">03 / ПОДКЛЮЧЕНИЕ</div><h1>Канал</h1><p id="channel-status" role="status">Канал не подключён. Монтаж работает без входа.</p></div>
-<div class="desk-form"><h2>YouTube Studio</h2><form id="connect" class="form"><label>Channel ID из Studio<input name="channel_id" placeholder="UC…" required maxlength="24"></label><label>OAuth JSON с твоего ПК<input id="client" type="file" accept=".json" required></label><label class="check"><input name="schedule_access" type="checkbox"> Разрешить планирование выхода из программы</label><button data-lock class="primary">Войти через Google</button></form><p>Инструкция по Google Cloud в README. Выбранные ролики сначала загружаются приватно; дата выхода подтверждается отдельно.</p></div>
-</section>
+<button type="button" class="stage" id="pick" data-lock>
+<span class="stage-top" id="stage-top">1:1 · 60 к/с · 32 с</span>
+<span class="stage-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></span>
+<span class="stage-hint" id="stage-hint">MP4, MKV, MOV и файл SRT</span>
+<span class="caption" id="caption"><i>ВЫБЕРИ</i> <i>ВИДЕО</i> <i>И SRT</i></span>
+<span class="meter" id="meter" hidden><span></span></span>
+</button>
+<input id="video" type="file" accept="video/*,.mkv,.ts" hidden><input id="srt" type="file" accept=".srt" hidden>
+<div class="files" id="files" hidden>
+<div class="file"><span>Видео</span><b id="filename"></b></div>
+<div class="file"><span>Субтитры</span><b id="subtitle-status"></b><button type="button" id="add-srt" data-lock hidden>Добавить</button></div>
+<label class="switch" id="sidecar-row" hidden><span>Взять SRT рядом с видео</span><input type="checkbox" id="sidecar" data-lock></label>
+<label class="field">Тайтл<input name="title" placeholder="Например, Дандадан" maxlength="120" required></label>
 </div>
-<footer class="status"><span id="progress" role="status">Готов к работе</span><span id="notification" role="alert"></span></footer>
-</main></div></body></html>
+<button type="submit" data-lock class="go" id="go" disabled>Собрать Shorts</button>
+<p class="fine" id="plan-note"></p>
+<details><summary>Настройки монтажа</summary><div class="grid">
+<label class="field wide">Стиль<select name="look" id="look"><option value="zyablick">Zyablick: квадрат, субтитры по словам</option><option value="classic">Классический: вертикаль 9:16</option></select></label>
+<label class="field">Роликов, не больше<input name="limit" type="number" inputmode="numeric" min="1" max="20" value="8"></label>
+<label class="field">Длина, секунд<input name="seconds" type="number" inputmode="numeric" min="30" max="45" value="32"></label>
+<label class="field">Общий заголовок<input name="event" maxlength="60" spellcheck="true" placeholder="Сам из реплик"></label>
+<label class="field">Начать с части<input name="part" type="number" inputmode="numeric" min="1" max="999" placeholder="Без частей"></label>
+<label class="field">Отбор сцен<select name="sensitivity"><option value="normal">Обычный</option><option value="strict">Только лучшие</option><option value="broad">Побольше</option></select></label>
+<label class="field">Нарезка<select name="edit_style"><option value="continuous">Цельная сцена</option><option value="montage">Три фрагмента</option></select></label>
+<label class="field">Герои через запятую<input name="entities" maxlength="200"></label>
+<label class="field" id="language-row">Язык речи<input name="language" placeholder="Авто, ru или ja"></label>
+<label class="switch wide" id="crop-row" hidden><span>Обрезать кадр по центру</span><input name="crop" type="checkbox"></label>
+<label class="switch wide"><span>Убрать звук</span><input name="mute" type="checkbox"></label>
+<button type="button" id="demo" class="quiet wide" data-lock>Запустить демо</button>
+</div></details>
+<p class="fine">Нажимая «Собрать», ты подтверждаешь права на видео и звук.</p>
+</form>
+</section>
+
+<section data-screen="library" hidden>
+<div class="head"><h1>Ролики</h1><select id="queues" aria-label="Серия"></select></div>
+<div class="bulk" id="bulk" hidden><p id="bulk-note"></p><button type="button" id="publish-all" class="go" data-lock></button><button type="button" id="reveal" class="quiet" data-lock></button></div>
+<div id="empty" class="empty"><b class="caption-word">ПОКА ПУСТО</b><p>Собери первую серию, и ролики появятся здесь.</p><button type="button" id="to-create" class="quiet">К монтажу</button></div>
+<div id="clips"></div>
+</section>
+
+<section data-screen="channel" hidden>
+<div class="head"><h1>Канал</h1></div>
+<div class="card" id="linked" hidden><p class="fine">Подключён</p><b class="channel-name" id="channel-name"></b><button type="button" id="forget" class="quiet" data-lock>Отключить</button></div>
+<form class="card" id="connect" hidden>
+<h2>Подключить YouTube</h2>
+<p>Нужен один раз. Google выдаёт личный ключ, он остаётся на этом устройстве.</p>
+<ol>
+<li>Создай проект в <a href="https://console.cloud.google.com/projectcreate" target="_blank" rel="noopener noreferrer">Google Cloud</a>.</li>
+<li>Включи <a href="https://console.cloud.google.com/apis/library/youtube.googleapis.com" target="_blank" rel="noopener noreferrer">YouTube Data API v3</a>.</li>
+<li>В <a href="https://console.cloud.google.com/auth/overview" target="_blank" rel="noopener noreferrer">Google Auth Platform</a> выбери External и нажми Publish app. Иначе вход придётся повторять каждую неделю.</li>
+<li>В разделе <a href="https://console.cloud.google.com/auth/clients" target="_blank" rel="noopener noreferrer">Clients</a> создай клиент типа Desktop app и скачай JSON.</li>
+</ol>
+<input id="client" type="file" accept=".json" hidden><button type="button" id="client-pick" class="quiet" data-lock>Выбрать скачанный JSON</button>
+<button class="go" data-lock>Войти через Google</button>
+<p class="fine">Google предупредит, что приложение не проверено. Это твой собственный проект: открой Advanced и продолжи.</p>
+</form>
+<div class="card" id="auto">
+<h2>Автопилот</h2>
+<label class="switch" id="save-row"><span>Сохранять ролики в галерею<small>Сразу после монтажа, папка Movies/Zyabick</small></span><input type="checkbox" name="save"></label>
+<label class="switch"><span>Публиковать после монтажа<small>Без проверки перед отправкой</small></span><input type="checkbox" name="auto"></label>
+<div class="choice" role="radiogroup" aria-label="Как публиковать"><label><input type="radio" name="mode" value="schedule"><span>По расписанию</span></label><label><input type="radio" name="mode" value="now"><span>Сразу</span></label><label><input type="radio" name="mode" value="private"><span>Приватно</span></label></div>
+<label class="field" id="times-row">Время выхода<input name="times" inputmode="text" placeholder="12:00, 16:00, 20:00"></label>
+<p class="fine" id="mode-note"></p>
+<h2>Вопросы YouTube</h2>
+<label class="field">Ролики сделаны специально для детей?<select name="kids"><option value="">Выбери</option><option value="no">Нет</option><option value="yes">Да</option></select></label>
+<label class="field">Есть реалистичный контент, созданный ИИ?<select name="synthetic"><option value="">Выбери</option><option value="no">Нет</option><option value="yes">Да</option></select></label>
+</div>
+</section>
+</main>
+<div class="toast" id="toast" hidden><span id="progress" role="status"></span><span id="notification" role="alert"></span></div>
+<nav aria-label="Разделы">
+<button data-view="create" aria-pressed="true"><svg viewBox="0 0 24 24"><path d="M4 5h16v14H4zM10 9l5 3-5 3z"/></svg>Монтаж</button>
+<button data-view="library" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z"/></svg>Ролики</button>
+<button data-view="channel" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M12 19V6M6 11l6-6 6 6M5 20h14"/></svg>Канал</button>
+</nav>
+</body></html>
