@@ -87,7 +87,7 @@ class DeskTests(unittest.TestCase):
     def test_job_cleanup_and_queue(self):
         src=self.import_('test.mp4',b'video')
         sub=self.import_('test.srt',b'srt')
-        def fake(src,dest,work,*args,progress,edit_style,look,event,part,speech,font):
+        def fake(src,dest,work,*args,progress,edit_style,look,event,part,speech,font,trends,opening,top):
             self.assertEqual((look,event,part),('classic','',None))
             dest.mkdir()
             (dest/'queue.json').write_text(json.dumps({'privacy':'local_only','source':'internal','results':[]}))

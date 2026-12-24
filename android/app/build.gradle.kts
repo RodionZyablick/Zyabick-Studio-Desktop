@@ -19,8 +19,8 @@ android {
         applicationId = "com.zyabick.studio"
         minSdk = 29
         targetSdk = 36
-        versionCode = 90000
-        versionName = "0.9.0"
+        versionCode = 100000
+        versionName = "0.10.0"
         ndk { abiFilters += targetAbis }
     }
 
@@ -60,7 +60,7 @@ android {
 
 val engineSources = tasks.register<Sync>("engineSources") {
     from(rootProject.file("..")) {
-        include("app.py", "autocut.py", "episode.py", "studio.py", "styles.py", "titles.py", "titles.json", "youtube.py", "asr.py",
+        include("app.py", "autocut.py", "episode.py", "studio.py", "styles.py", "titles.py", "titles.json", "youtube.py", "asr.py", "trends.py",
                 "fonts/*.ttf", "fonts/*.otf", "batch_upload.py",
                 "schedule_release.py", "upload_private.py", "ui/**", "demo/**")
     }

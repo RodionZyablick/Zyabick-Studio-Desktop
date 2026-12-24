@@ -17,7 +17,7 @@ class Desktop(unittest.TestCase):
     def test_screens_dom(self):
         p=IDs()
         p.feed(Path('ui/index.html').read_text(encoding='utf-8'))
-        self.assertEqual(set(p.screens),{'create','library','channel'})
+        self.assertEqual(set(p.screens),{'create','library','trends','channel'})
         self.assertEqual(len(p.ids),len(set(p.ids)))
         for x in ('make','video','pick','srt','go','clips','connect','publish-all','auto','demo','progress','notification'):
             self.assertIn(x,p.ids)

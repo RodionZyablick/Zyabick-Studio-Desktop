@@ -141,10 +141,10 @@ def plan(duration, target, movement, scan_start=0, manual=None, speech=()):
     return out
 
 
-def continuous_plan(duration, target, start, end, movement, speech, lead=False):
+def continuous_plan(duration, target, start, end, movement, speech, lead=()):
     """Choose the best whole take inside a ranked scene, with unbroken timeline.
 
-    lead: prefer a take that opens with a line of dialogue."""
+    lead: [(time, strength)] of lines; prefer a take that opens with a strong one."""
     first = max(0, math.ceil(start * 30 - 1e-6))
     last = math.floor(min(duration, end) * 30 + 1e-6) - target * 30
     if last < first:
@@ -170,12 +170,15 @@ def continuous_plan(duration, target, start, end, movement, speech, lead=False):
         i,j = (min(len(movement), max(0, round(t*FPS))) for t in (a,b))
         motion = (prefix[j]-prefix[i])/max(1,j-i)
         dialogue = sum(max(0.,min(b,y)-max(a,x)) for x,y in merged)/target
-        opens = lead and any(-.05 <= x-a <= 1 for x,_ in merged)
+        # Whole steps, so that motion still decides between equally good openings.
+        opens = max((1+max(0,min(3,round(power))) for x,power in lead if -.05 <= x-a <= .7), default=0)
         return (dialogue>=.02,-cuts,opens,motion+7*min(.65,dialogue),-frame)
 
     starts = set(range(first,last+1,6)) | {last}
-    starts |= {f for a,b in merged for t in (a,b) for f in (math.floor(t*30)+1,math.ceil((t-target)*30)-1,*((math.floor((t-.25)*30),) if lead else ()))
+    starts |= {f for a,b in merged for t in (a,b) for f in (math.floor(t*30)+1,math.ceil((t-target)*30)-1,math.floor((t-.25)*30))
+               if first<=f<=last} if lead else {f for a,b in merged for t in (a,b) for f in (math.floor(t*30)+1,math.ceil((t-target)*30)-1)
                if first<=f<=last}
+    starts |= {f for x,_ in lead for f in (math.ceil((x-.25)*30),) if first<=f<=last}
     return [(max(starts,key=rank)/30,float(target))]
 
 

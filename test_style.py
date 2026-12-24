@@ -63,8 +63,8 @@ class Texts(unittest.TestCase):
 
 class Timing(unittest.TestCase):
     def test_opens_with_a_line(self):
-        [(start,_)]=autocut.continuous_plan(60,32,0,60,[5]*120,[(12,15),(20,24)],lead=True)
-        self.assertTrue(any(-.05<=a-start<=1 for a in (12,20)),start)
+        [(start,_)]=autocut.continuous_plan(60,32,0,60,[5]*120,[(12,15),(20,24)],lead=[(12,0),(20,4)])
+        self.assertTrue(-.05<=20-start<=.7,start)
 
 @unittest.skipUnless(os.getenv('ZYABICK_TEST_FIXTURE'),'Set ZYABICK_TEST_FIXTURE to a local fixture folder')
 class Export(unittest.TestCase):

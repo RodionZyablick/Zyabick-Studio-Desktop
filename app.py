@@ -7,7 +7,7 @@ from datetime import datetime
 from importlib.util import find_spec
 import argparse, hmac, json, os, re, secrets, shutil, stat, subprocess, sys, threading, time, webbrowser
 
-import asr, autocut, episode, studio, styles, titles, youtube, batch_upload, schedule_release
+import asr, autocut, episode, studio, styles, titles, trends, youtube, batch_upload, schedule_release
 from upload_private import selected_channel
 
 HOME = Path(__file__).resolve().parent
@@ -21,7 +21,7 @@ EXT = frozenset('.mp4 .mkv .mov .avi .m4v .webm .ts .srt .json'.split())
 MEDIA = {'Short_Final.mp4':'video/mp4','Short.srt':'application/x-subrip','YouTube.txt':'text/plain; charset=utf-8',
          'YouTube.json':'application/json'}
 GB = 1024**3
-SETTINGS = {'save':True,'auto':False,'mode':'schedule','times':['12:00','16:00','20:00'],'kids':None,'synthetic':None,'font':studio.CAPS}
+SETTINGS = {'save':True,'auto':False,'mode':'schedule','times':['12:00','16:00','20:00'],'kids':None,'synthetic':None,'font':studio.CAPS,'opening':'line','headline':True}
 MAX_SRT_BYTES = 32*1024**2
 
 def adjacent_srt(video):
@@ -65,6 +65,7 @@ class Desk:
         self.can_schedule=False
         self.fonts=studio.fonts()
         self.account=youtube.Account(self.root/'.youtube.json')
+        self.trends=trends.Trends(self.root,self.account)
         self.speech=asr.Speech(self.root/'.speech')
         self.settings=dict(SETTINGS)
         try:self.settings.update({k:v for k,v in read_json(self.root/'.settings.json').items() if k in SETTINGS})
@@ -117,7 +118,7 @@ class Desk:
 
     def state(self):
         with self.lock:
-            return {'settings':self.settings,'fonts':{k:v.family for k,v in self.fonts.items()},
+            return {'settings':self.settings,'vidiq':bool(self.trends.key),'fonts':{k:v.family for k,v in self.fonts.items()},
                     'speech':{'ready':self.speech.ready(),'possible':self.speech.possible(),'size':self.speech.download_size()},'youtube':self.account.channel,'dependencies':self.dep(),'active':self.active,'jobs':self.jobs.copy(),
                     'queues':[x.name for x in sorted(self.root.glob('Episode_*'),reverse=True) if EP.fullmatch(x.name) and (x/'queue.json').is_file()][:80],
                     'channel':{'id':self.channel['id'],'title':self.channel['snippet']['title'],'can_schedule':self.can_schedule} if self.channel else None}
@@ -233,7 +234,8 @@ class Desk:
         def workfn(report):
             if subtitle_source=='adjacent' and adjacent_srt(src[0])!=srt[0]:
                 raise ValueError('SRT рядом с видео недоступен. Выбери другой файл субтитров.')
-            count=episode.process(src[0],dest,work,entities,srt[0] if srt else None,lang,maximum,secs,mode,crop,mute,progress=report,edit_style=style,look=look,event=event,part=part,speech=self.speech,font=self.settings['font'])
+            count=episode.process(src[0],dest,work,entities,srt[0] if srt else None,lang,maximum,secs,mode,crop,mute,progress=report,edit_style=style,look=look,event=event,part=part,speech=self.speech,font=self.settings['font'],
+                trends=self.look_around(work,report),opening=self.settings['opening'],top=self.settings['headline'])
             data=read_json(dest/'queue.json')
             data['source']=src[1]
             data['subtitle_source']=subtitle_source
@@ -270,11 +272,14 @@ class Desk:
         return done
     def configure(self,b):
         new=dict(self.settings)
-        for k in ('save','auto'):
+        for k in ('save','auto','headline'):
             if k in b:new[k]=b[k] is True
         if 'mode' in b:
             if b['mode'] not in ('schedule','now','private'):raise ValueError('Неизвестный способ публикации.')
             new['mode']=b['mode']
+        if 'opening' in b:
+            if b['opening'] not in ('line','teaser'):raise ValueError('Неизвестное начало ролика.')
+            new['opening']=b['opening']
         if 'times' in b:new['times']=youtube.times(b['times'] if isinstance(b['times'],list) else [])
         if 'font' in b:
             if b['font'] not in self.fonts:raise ValueError('Такого шрифта нет.')
@@ -287,6 +292,33 @@ class Desk:
         if new['auto'] and None in (new['kids'],new['synthetic']):raise ValueError('Сначала ответь на вопросы YouTube о роликах.')
         episode.write_json(self.root/'.settings.json',new)
         self.settings=new
+    def look_around(self,work,report):
+        """Trends for the texts. A montage never fails because of them."""
+        try:return self.trends.research(work,report=report)
+        except Exception:return None
+    def vidiq(self,b):
+        key=as_str(b.get('key',''),512)
+        self.trends.connect(key) if key else self.trends.disconnect()
+    def explore(self,b):
+        work=as_str(b.get('title',''),120)
+        if not work:raise ValueError('Введи тайтл или тему.')
+        return self.new_job('Смотрю тренды',lambda report:{'trends':self.trends.research(work,b.get('fresh') is True,report)})
+    def rewrite(self,b):
+        """New texts for a finished clip from its own words and today's trends."""
+        q=self.clip(b.get('episode'),b.get('clip'))
+        if any((q/f).exists() for f in ('upload-receipt.json','upload-pending.json')):raise ValueError('Ролик уже отправлен. Правь текст в YouTube Studio.')
+        def run(report):
+            meta=read_json(q/'YouTube.json');work=meta.get('work') or ''
+            if not work:raise ValueError('У этого ролика не сохранён тайтл.')
+            found=self.look_around(work,report);number=int(q.name[-2:])
+            part=re.search(r'ЧАСТЬ (\d+)',meta['title'])
+            new=titles.compose(work,studio.read_srt(q/'Short.srt'),number,'',int(part[1]) if part else None,trends=found)
+            # The user has already seen the title: keep it and offer the new ones.
+            new['title_candidates']=list(dict.fromkeys([meta['title'],*new['title_candidates'],*meta.get('title_candidates',[])]))[:8]
+            new['title']=meta['title']
+            studio.write_texts(q,new)
+            return {'sources':(found or {}).get('sources',[])}
+        return self.new_job('Обновляю тексты',run)
     def learn_speech(self,b):
         return self.new_job('Скачиваю модель речи · 0%',lambda report:self.speech.install(report) or {'speech':True})
     def yt_connect(self,b):
@@ -522,7 +554,8 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(b,dict):raise ValueError('Ожидается объект JSON.')
             methods={'/api/process':d.process,'/api/demo':d.demo,'/api/reveal':d.reveal,'/api/edit':d.edit,'/api/connect':d.connect,
                      '/api/upload':d.upload,'/api/schedule':d.schedule,'/api/settings':d.configure,
-                     '/api/youtube':d.yt_connect,'/api/youtube/forget':d.yt_disconnect,'/api/publish':d.publish,'/api/retry':d.retry,'/api/speech':d.learn_speech}
+                     '/api/youtube':d.yt_connect,'/api/youtube/forget':d.yt_disconnect,'/api/publish':d.publish,'/api/retry':d.retry,'/api/speech':d.learn_speech,
+                     '/api/vidiq':d.vidiq,'/api/trends':d.explore,'/api/rewrite':d.rewrite}
             if u.path not in methods:raise FileNotFoundError('Действие не найдено.')
             return self.send_json({'job':methods[u.path](b)})
         except (BrokenPipeError,ConnectionResetError):pass

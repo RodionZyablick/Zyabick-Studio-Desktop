@@ -22,6 +22,8 @@
 <details><summary>Настройки монтажа</summary><div class="grid">
 <label class="field wide">Стиль<select name="look" id="look"><option value="zyablick">Квадрат, субтитры по словам</option><option value="classic">Вертикаль 9:16</option></select></label>
 <label class="field wide">Шрифт субтитров<select id="font"></select></label>
+<label class="field wide">Первые секунды<select id="opening"><option value="line">Сразу с сильной реплики</option><option value="teaser">Сначала лучший момент, потом сцена</option></select></label>
+<label class="switch wide"><span>Крупный заголовок в начале<small>Цепляет и без звука, исчезает через 3 секунды</small></span><input id="headline" type="checkbox"></label>
 <label class="field">Роликов, не больше<input name="limit" type="number" inputmode="numeric" min="1" max="20" value="8"></label>
 <label class="field">Длина, секунд<input name="seconds" type="number" inputmode="numeric" min="30" max="45" value="32"></label>
 <label class="field">Общий заголовок<input name="event" maxlength="60" spellcheck="true" placeholder="Сам из реплик"></label>
@@ -45,6 +47,13 @@
 <div id="clips"></div>
 </section>
 
+<section data-screen="trends" hidden>
+<div class="head"><h1>Тренды</h1></div>
+<form class="search" id="trend-form"><input id="trend-title" maxlength="120" enterkeyhint="search" placeholder="Тайтл, например Дандадан" aria-label="Тайтл"><button class="go" data-lock>Найти</button></form>
+<div id="trend-empty" class="empty"><p>Покажу, что сейчас ищут и смотрят по тайтлу. При монтаже эти данные сами попадают в теги и хештеги.</p></div>
+<div id="trend-result"></div>
+</section>
+
 <section data-screen="channel" hidden>
 <div class="head"><h1>Канал</h1></div>
 <div class="card" id="linked" hidden><p class="fine">Подключён</p><b class="channel-name" id="channel-name"></b><button type="button" id="forget" class="quiet" data-lock>Отключить</button></div>
@@ -60,6 +69,13 @@
 <input id="client" type="file" accept=".json" hidden><button type="button" id="client-pick" class="quiet" data-lock>Выбрать скачанный JSON</button>
 <button class="go" data-lock>Войти через Google</button>
 <p class="fine">Google предупредит, что приложение не проверено. Это твой собственный проект: открой Advanced и продолжи.</p>
+</form>
+<form class="card" id="vidiq">
+<h2>vidIQ</h2>
+<p id="vidiq-note"></p>
+<ol id="vidiq-steps"><li>Войди в <a href="https://app.vidiq.com" target="_blank" rel="noopener noreferrer">vidIQ</a>, подойдёт и бесплатный аккаунт.</li><li>Открой Account Settings, раздел MCP, и создай API key.</li><li>Вставь ключ сюда. Он только для чтения и хранится на этом устройстве.</li></ol>
+<label class="field" id="vidiq-field">Ключ<input id="vidiq-key" type="password" autocomplete="off" maxlength="512"></label>
+<button class="go" id="vidiq-go" data-lock>Подключить</button>
 </form>
 <div class="card" id="auto">
 <h2>Автопилот</h2>
@@ -78,6 +94,7 @@
 <nav aria-label="Разделы">
 <button data-view="create" aria-pressed="true"><svg viewBox="0 0 24 24"><path d="M4 5h16v14H4zM10 9l5 3-5 3z"/></svg>Монтаж</button>
 <button data-view="library" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z"/></svg>Ролики</button>
+<button data-view="trends" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M4 17l5-6 4 4 7-9M15 6h5v5"/></svg>Тренды</button>
 <button data-view="channel" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M12 19V6M6 11l6-6 6 6M5 20h14"/></svg>Канал</button>
 </nav>
 </body></html>

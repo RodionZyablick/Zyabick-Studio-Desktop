@@ -123,18 +123,28 @@ def write_json(path,obj):
     t.write_text(json.dumps(obj,ensure_ascii=False,indent=2),encoding='utf-8')
     os.replace(t,path)
 
-def captions(folder,cues,style,accent,font=''):
+def teaser(segments,cues):
+    """Open with the strongest later line, then play the scene from its start."""
+    [(start,length)]=segments
+    later=[c for c in cues if start+length*.4<=c.start and c.end<=start+length-1 and c.end-c.start>=.5 and titles.strength(c.words)>=2]
+    if not later:return segments
+    best=max(later,key=lambda c:titles.strength(c.words))
+    first=math.floor(max(start,best.start-.12)*30)/30
+    piece=round(min(2.6,max(1.2,best.end-first+.15))*30)/30
+    return [(first,piece),(start,length-piece)]
+
+def captions(folder,cues,style,accent,font='',top=''):
     """Write Short.srt and Short.ass, with the chosen font beside them."""
     if not style.karaoke:return studio.caption_files(folder,studio.chunk(cues))
     chosen=studio.pick_font(font)
     if chosen:
         (folder/'fonts').mkdir()
         shutil.copyfile(chosen.path,folder/'fonts'/chosen.path.name)
-    studio.karaoke_files(folder,cues,1080*style.height//style.width,accent,chosen)
+    studio.karaoke_files(folder,cues,1080*style.height//style.width,accent,chosen,top)
 
 def process(source,out,work,entities='',srt=None,lang='',maximum=8,target=None,
             sensitivity='normal',crop=False,mute=False,model='small',width=1080,progress=print,demo=False,edit_style='continuous',
-            look='classic',event='',part=None,speech=None,font=''):
+            look='classic',event='',part=None,speech=None,font='',trends=None,opening='line',top=True):
     source,out=Path(source).resolve(),Path(out).resolve()
     if not source.is_file() or not studio.clean(work):
         raise ValueError('Нужны локальный файл и название произведения.')
@@ -172,7 +182,9 @@ def process(source,out,work,entities='',srt=None,lang='',maximum=8,target=None,
         stage='нарезать исходник'
         try:
             cutspeech=[(c.start,c.end) for c in cues if c.start<w.end and c.end>w.start]
-            segments=autocut.continuous_plan(duration,target,w.start,w.end,motion,cutspeech,style.karaoke) if edit_style=='continuous' else None
+            segments=autocut.continuous_plan(duration,target,w.start,w.end,motion,cutspeech,
+                [(c.start,titles.strength(c.words)) for c in cues if w.start<=c.start<w.end] if style.karaoke else ()) if edit_style=='continuous' else None
+            if segments and style.karaoke and opening=='teaser':segments=teaser(segments,cues)
             autocut.cut(source,folder,target,w.start,'crop' if crop or style.crop else 'fit',not mute,width,progress,
                         speech=cutspeech,segments=segments,height=height,fps=style.fps,draft=style.karaoke)
             import csv
@@ -184,13 +196,17 @@ def process(source,out,work,entities='',srt=None,lang='',maximum=8,target=None,
                 row.update(state='needs_subtitles',reason='У выбранных фрагментов нет совпадающих реплик.')
                 save();continue
             stage='подготовить субтитры и описание'
-            captions(folder,timed,style,titles.find(work)['accent'],font)
+            headline=''
             if style.karaoke:
                 # Whole lines make better titles than lines cut by the edge of the clip.
                 whole=[c for c in cues if any(a-.05<=c.start and c.end<=b+.05 for a,b in pairs)]
-                meta=studio.write_texts(folder,titles.compose(work,whole,i,event,part+i-1 if part else None,entities,used))
+                meta=studio.write_texts(folder,titles.compose(work,whole,i,event,part+i-1 if part else None,entities,used,trends))
+                opened=titles._key(' '.join(c.words for c in timed if c.start<studio.HEADLINE))
+                # The words that are heard at once are already in the captions.
+                if top:headline=next((h for h in ([titles.shout(event)] if event.strip() else meta['hooks']) if titles._key(h) not in opened),'')
             else:
                 meta=studio.metadata(folder,work,event or hook_for(timed,i,used),entities,timed)
+            captions(folder,timed,style,titles.find(work)['accent'],font,headline)
             stage='сохранить MP4 с субтитрами'
             burn(folder,width)
             stage='проверить финальный MP4'

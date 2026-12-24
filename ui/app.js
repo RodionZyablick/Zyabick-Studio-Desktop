@@ -132,7 +132,9 @@ async function showQueue(){
   form.append(field("Название",title));if(variants.length>2)form.append(variants);form.append(field("Описание",desc),field("Теги",tags));
   if(sent)[title,desc,tags,variants].forEach(x=>x.disabled=true);
   else{
-   const s=btn("Сохранить текст");s.type="submit";form.append(s);
+   const s=btn("Сохранить текст");s.type="submit";const f=btn("Обновить по трендам");
+   f.onclick=wrap(async()=>{unsaved();const x=await waitJob((await api("/api/rewrite",{episode:selected,clip:r.folder})).job);status(x.sources.length?"Описание и теги обновлены. Источники: "+x.sources.join(", ")+".":"Тренды сейчас недоступны, текст собран по сцене.");});
+   const pair=node("div",null,"row");pair.append(s,f);form.append(pair);
    form.oninput=e=>{if([title,desc,tags].includes(e.target))dirty.add(r.folder);};
    form.onsubmit=wrap(async()=>{await api("/api/edit",{episode:selected,clip:r.folder,title:title.value,description:desc.value,tags:tags.value.split(",").map(x=>x.trim()).filter(Boolean)});dirty.delete(r.folder);if(!dirty.size)await showQueue();else h.textContent=title.value;status("Текст сохранён.");});
   }
@@ -206,11 +208,15 @@ const fontNames={"ZyablickCaps.ttf":"Как на канале"};
 async function useFont(name){
  try{const f=new FontFace("Pick",`url("/font/${encodeURIComponent(name)}")`);await f.load();document.fonts.forEach(x=>{if(x.family.replace(/"/g,"")==="Pick")document.fonts.delete(x);});document.fonts.add(f);document.documentElement.style.setProperty("--captions","Pick");}catch{}
 }
+$("#opening").onchange=e=>save({opening:e.target.value});$("#headline").onchange=e=>save({headline:e.target.checked});
+async function save(change){try{await api("/api/settings",change);Object.assign(app.settings,change);}catch(x){status(x.message,true);settings();}}
 $("#font").onchange=async e=>{try{await api("/api/settings",{font:e.target.value});await useFont(e.target.value);app.settings.font=e.target.value;scrollTo({top:0,behavior:"smooth"});}catch(x){status(x.message,true);}};
 function settings(){
  const list=$("#font");
  if(!list.options.length){Object.entries(app.fonts).forEach(([k,v])=>list.add(new Option(fontNames[k]||v,k)));useFont(app.settings.font);}
- list.value=app.settings.font;
+ list.value=app.settings.font;$("#opening").value=app.settings.opening;$("#headline").checked=app.settings.headline;
+ $("#vidiq-note").textContent=app.vidiq?"Подключён. Один поиск по тайтлу стоит до 15 кредитов и хранится сутки.":"Добавит к тегам частоту поиска и конкуренцию, а к трендам — самые быстрые Shorts.";
+ $("#vidiq-steps").hidden=$("#vidiq-field").hidden=app.vidiq;$("#vidiq-go").textContent=app.vidiq?"Отключить":"Подключить";$("#vidiq-go").className=app.vidiq?"quiet":"go";
  const s=app.settings;$("#linked").hidden=!app.youtube;$("#connect").hidden=!!app.youtube;$("#channel-name").textContent=app.youtube?.title||"";
  $("#save-row").hidden=!android;field$("save").checked=s.save;field$("auto").checked=s.auto;
  auto.querySelector(`[value=${s.mode}]`).checked=true;$("#times-row").hidden=s.mode!=="schedule";
@@ -226,6 +232,29 @@ auto.onchange=async e=>{
  }catch(x){if(x)status(x.message,true);}
  await refresh();if(selected&&!dirty.size)await showQueue();
 };
+$("#vidiq").onsubmit=wrap(async()=>{
+ const key=app.vidiq?"":$("#vidiq-key").value.trim();if(!app.vidiq&&!key)throw Error("Вставь ключ vidIQ.");
+ $("#vidiq-go").textContent="Проверяю";
+ try{await api("/api/vidiq",{key});$("#vidiq-key").value="";}finally{await refresh();}
+ status(key?"vidIQ подключён.":"vidIQ отключён.");
+});
+const short=n=>n>=1e6?(n/1e6).toFixed(1).replace(".0","").replace(".",",")+" млн":n>=1e3?Math.round(n/1e3)+" тыс.":String(n);
+function showTrends(t){
+ const root=$("#trend-result");root.replaceChildren();$("#trend-empty").hidden=true;
+ const part=(name,...items)=>root.append(node("h2",name),...items);
+ root.append(node("p",t.sources.length?"Источники: "+t.sources.join(", ")+".":"Источники сейчас не отвечают.","fine"));
+ for(const p of t.problems)root.append(node("p",p,"warning"));
+ if(t.insights.length){part("Общее у популярных");for(const x of t.insights)root.append(node("p",x[0].toUpperCase()+x.slice(1)+"."));}
+ if(t.words.length||t.searches.length){
+  const c=node("div",null,"chips");
+  if(t.words.length)t.words.forEach(w=>{const s=node("span",w.text);if(w.score)s.append(node("b",String(Math.round(w.score))));c.append(s);});else t.searches.forEach(x=>c.append(node("span",x)));
+  part("Что ищут",c);if(t.words.length)root.append(node("p","Число — оценка vidIQ: чем выше, тем больше спрос и меньше конкуренция.","fine"));
+ }
+ if(t.tags.length){const c=node("div",null,"chips");t.tags.slice(0,18).forEach(x=>c.append(node("span",x)));part("Теги для роликов",c);}
+ if(t.videos.length){part("Сейчас набирают просмотры");for(const v of t.videos){const a=link("https://www.youtube.com/shorts/"+encodeURIComponent(v.id),v.title);a.className="rival";a.append(node("small",`${v.channel}, ${short(v.views)} просмотров, ${short(v.vph)} в час`));root.append(a);}}
+ else if(!app.vidiq&&!app.youtube)root.append(node("p","Чтобы видеть ролики конкурентов, подключи YouTube или vidIQ на вкладке «Канал».","fine"));
+}
+$("#trend-form").onsubmit=wrap(async()=>{const title=$("#trend-title").value.trim();if(!title)throw Error("Введи тайтл или тему.");document.activeElement.blur?.();showTrends((await waitJob((await api("/api/trends",{title})).job)).trends);});
 $("#client-pick").onclick=()=>$("#client").click();
 $("#client").onchange=e=>{$("#client-pick").textContent=e.target.files[0]?.name||"Выбрать скачанный JSON";};
 $("#connect").onsubmit=wrap(async()=>{

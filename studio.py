@@ -174,7 +174,20 @@ Style: Zyablick,{font},{size},&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,{bold}
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
-def karaoke_files(folder,cues,height=1080,accent='#FFFF00',font=None):
+HEADLINE=2.8
+def headline(text,font,size,height):
+    """Big words at the top of the first seconds: they work with the sound off."""
+    lines=[[]];words=text.replace('\\','').replace('{','').replace('}','').split()
+    for w in words:
+        if lines[-1] and len(' '.join([*lines[-1],w]))>17:lines.append([])
+        lines[-1].append(w)
+    lines=[' '.join(x) for x in lines]
+    if not 1<=len(lines)<=3 or not words:return ''
+    big=round(size*1.55,1);wide=max(font.width(x,big)+len(x) if font else 52*len(x) for x in lines)
+    fit=rf'\fscx{int(98000/wide)}' if wide>980 else ''
+    return f"Dialogue: 1,0:00:00.00,{timefmt(HEADLINE,True)},Zyablick,,0,0,{round(height*.11)},,{{\\an8\\fs{big}{fit}\\bord4\\fad(0,250)}}"+r'\N'.join(lines)+'\n'
+
+def karaoke_files(folder,cues,height=1080,accent='#FFFF00',font=None,top=''):
     """Channel captions: capitals, up to three words, the spoken word in the accent colour."""
     accent='&H00'+accent[5:7]+accent[3:5]+accent[1:3]+'&'
     # Capitals 32.4 px high on a line 917 px from the top, measured on the channel's videos.
@@ -192,6 +205,7 @@ def karaoke_files(folder,cues,height=1080,accent='#FFFF00',font=None):
             if timefmt(a,True)==timefmt(end,True):continue
             line=' '.join((rf'{{\1c{accent}}}{w}{{\1c&H00FFFFFF&}}' if j==i else w) for j,w in enumerate(words))
             ass.append(f'Dialogue: 0,{timefmt(a,True)},{timefmt(end,True)},Zyablick,,0,0,0,,{fit}{line}\n')
+    if top:ass.append(headline(top,font,size,height))
     (folder/'Short.srt').write_text(''.join(srt),encoding='utf-8')
     (folder/'Short.ass').write_text(''.join(ass),encoding='utf-8')
 

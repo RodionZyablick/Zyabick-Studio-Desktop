@@ -87,7 +87,7 @@ input:disabled{opacity:.5}
 .choice input:checked+span{background:#34343c;color:var(--text);font-weight:650}
 .choice input:focus-visible+span{outline:2px solid var(--hit)}
 
-nav{position:fixed;z-index:6;left:0;right:0;bottom:0;display:grid;grid-template-columns:repeat(3,1fr);max-width:592px;margin:0 auto;padding:6px 10px calc(6px + env(safe-area-inset-bottom));background:#111114;border-top:1px solid var(--line)}
+nav{position:fixed;z-index:6;left:0;right:0;bottom:0;display:grid;grid-template-columns:repeat(4,1fr);max-width:592px;margin:0 auto;padding:6px 10px calc(6px + env(safe-area-inset-bottom));background:#111114;border-top:1px solid var(--line)}
 nav button{display:grid;justify-items:center;gap:3px;min-height:54px;padding:6px 0;border-radius:14px;font-size:12.5px;color:var(--dim)}
 nav svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linejoin:round;stroke-linecap:round}
 nav button[aria-pressed=true]{color:var(--hit)}
@@ -95,3 +95,6 @@ nav button[aria-pressed=true]{color:var(--hit)}
 .toast span:empty{display:none}.toast .warning{color:var(--bad)}
 @media(min-width:900px){body{padding-left:120px}nav{top:0;right:auto;width:104px;margin:0;grid-template-columns:1fr;align-content:center;gap:10px;border:0;border-right:1px solid var(--line)}.toast{bottom:20px;left:120px}.stage{max-height:none}}
 @media(prefers-reduced-motion:reduce){*{animation-duration:4s!important;transition:none!important}}
+.search{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px;margin-bottom:20px}.search .go{width:auto;min-height:50px;font-size:16px;border-radius:13px}
+#trend-result h2{margin:26px 0 10px}.chips{display:flex;flex-wrap:wrap;gap:8px}.chips span{padding:8px 12px;border-radius:11px;background:var(--card);font-size:15px}.chips b{margin-left:7px;color:var(--hit);font-weight:650}
+.rival{display:block;padding:13px 0;border-bottom:1px solid var(--line);color:var(--text);text-decoration:none;overflow-wrap:anywhere}.rival small{display:block;margin-top:3px;font-size:14px;color:var(--dim)}
