@@ -33,7 +33,6 @@ const assert=require('node:assert/strict');
   await video.setInputFiles({name:'битое.mp4',mimeType:'video/mp4',buffer:Buffer.from('not a video')});
   assert.equal(await page.locator('[name=title]').first().inputValue(),'битое');
   await srt.setInputFiles('demo/source.srt');
-  await page.locator('[name=rights]').check();
   await make.click();
   await page.getByRole('alert').filter({hasText:'Не удалось прочитать видео'}).waitFor();
   assert.equal(await page.locator('#filename').textContent(),'битое.mp4');

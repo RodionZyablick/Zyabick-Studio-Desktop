@@ -68,7 +68,7 @@ class Progress:
 class AndroidDesk(app.Desk):
     def __init__(self, root, host):
         self.host = host
-        self.picked = None
+        self.picked = self.subtitles = None
         super().__init__(root)
         # The process has just started, so no import from an earlier run can be in use.
         for p in self.inbox.iterdir():
@@ -92,12 +92,28 @@ class AndroidDesk(app.Desk):
                 return result
             finally:
                 self.host.jobFinished(-1 if count is None else count)
-        # A picked video is a private copy: keep it for a retry, delete it after success.
-        keep = tuple(keep_on_failure) + tuple(x for x in cleanup if x == self.picked)
+        # Picked files are private copies: keep them for a retry, delete them after success.
+        keep = tuple(keep_on_failure) + tuple(x for x in cleanup if x in (self.picked, self.subtitles))
         return super().new_job(label, work, cleanup, keep)
 
     def reveal(self, b):
         raise ValueError('На Android сохраняй ролики в галерею.')
+
+    def drop(self, ident):
+        with self.lock:
+            if self.active:
+                raise ValueError('Дождись завершения текущей задачи.')
+            old = self.inputs.pop(ident, None)
+        if old:
+            old[0].unlink(missing_ok=True)
+
+    def pick_srt(self, fd, size, name):
+        with os.fdopen(fd, 'rb') as stream:
+            size = size if size > 0 else os.fstat(stream.fileno()).st_size
+            self.drop(self.subtitles)
+            self.subtitles = None
+            self.subtitles = self.import_file(stream, size, name)
+        return {'id': self.subtitles, 'name': self.inputs[self.subtitles][1]}
 
     def pick(self, fd, size, name, mime):
         """Copy the video behind an open file descriptor into the app and register it."""
@@ -109,13 +125,8 @@ class AndroidDesk(app.Desk):
                 name += MIME_EXT.get(mime, '')
             if Path(name).suffix.lower() not in VIDEO:
                 raise ValueError('Этот формат не поддерживается.')
-            with self.lock:
-                if self.active:
-                    raise ValueError('Дождись завершения текущей задачи.')
-                old = self.inputs.pop(self.picked, None)
-                self.picked = None
-            if old:
-                old[0].unlink(missing_ok=True)
+            self.drop(self.picked)
+            self.picked = None
             ident = self.import_file(Progress(stream, size, self.host.copyProgress), size, name)
         self.picked = ident
         return {'id': ident, 'name': self.inputs[ident][1], 'sidecar': None}
@@ -137,6 +148,10 @@ def start(native, files, cache, stamp, host):
 
 def pick(fd, size, name, mime):
     return json.dumps(_server.desk.pick(fd, size, name, mime), ensure_ascii=False)
+
+
+def pick_srt(fd, size, name):
+    return json.dumps(_server.desk.pick_srt(fd, size, name), ensure_ascii=False)
 
 
 def clip_file(episode, clip, name):

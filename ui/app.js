@@ -14,8 +14,9 @@ if(android){
   progress(text){$("#progress").textContent=text;}
  };
  document.documentElement.classList.add("android");
- $("#make details").open=true;
- $("#drop small").textContent="MP4, MKV, MOV · копируется в приложение на время монтажа";
+ $("#filename").textContent="Выбери видео и SRT";
+ $("#drop small").textContent="Отметь оба файла сразу: удержи первый, затем нажми второй";
+ $("#reveal").classList.add("primary");
  $("#reveal").textContent="Сохранить все в галерею";
 }
 const tabNames={create:"МОНТАЖ",library:"РОЛИКИ",channel:"КАНАЛ"};
@@ -155,14 +156,16 @@ async function showQueue(){
  }
 }
 const uploader=$("#video"),drop=$("#drop");
-let automaticTitle="";
+let automaticTitle="",phoneSrt=null;
 const srtInput=$("#srt"),sidecar=$("#sidecar");
 function subtitleStatus(){
  const file=srtInput.files[0];
  $("#sidecar-row").hidden=!nativeVideo?.sidecar||!!file;
+ $("#add-srt").hidden=!(nativeVideo||localVideo)||!!file||!!phoneSrt||!!(nativeVideo?.sidecar&&sidecar.checked);
  $("#subtitle-status").textContent=file?"Субтитры: "+file.name+" (вручную)"
+    :phoneSrt?"✓ Субтитры: "+phoneSrt.name
     :nativeVideo?.sidecar&&sidecar.checked?"Субтитры рядом с видео: "+nativeVideo.sidecar
-    :nativeVideo||localVideo?(android?"Субтитры: выбери готовый SRT ниже.":"Субтитры: распознавание речи или SRT вручную.")
+    :nativeVideo||localVideo?(android?"Добавь SRT к этому видео.":"Субтитры: распознавание речи или SRT вручную.")
     :"Субтитры: выбери видео.";
 }
 function changeSource(clear){
@@ -171,17 +174,18 @@ function changeSource(clear){
  subtitleStatus();
 }
 srtInput.onchange=subtitleStatus;
+$("#add-srt").onclick=()=>android?pickOnPhone():srtInput.click();
 sidecar.onchange=subtitleStatus;
 
 function setFilename(fileName){
- $("#filename").textContent=fileName||"Выбери видео";
+ $("#filename").textContent=fileName||(android?"Выбери видео и SRT":"Выбери видео");
  const title=$("#make").elements.title;
  if(fileName&&(!title.value.trim()||title.value===automaticTitle)){
   automaticTitle=fileName.replace(/\.[^.]+$/,"").slice(0,120);
   title.value=automaticTitle;
  }
 }
-function name(){const f=uploader.files[0], hadSource=!!(nativeVideo||localVideo);nativeVideo=null;localVideo=f||null;setFilename(f?.name);changeSource(hadSource);}
+function name(){const f=uploader.files[0], hadSource=!!(nativeVideo||localVideo);nativeVideo=null;phoneSrt=null;localVideo=f||null;setFilename(f?.name);changeSource(hadSource);}
 
 $("#pick").onclick=async()=>{
  if(android)return pickOnPhone();
@@ -196,10 +200,12 @@ async function pickOnPhone(){
  locks(true);status("");
  try{
   const pick=await onPhone("pickVideo");
-  if(pick){const hadSource=!!nativeVideo;nativeVideo=pick;setFilename(pick.name);changeSource(hadSource);$("#progress").textContent="Видео готово к монтажу";}
+  if(pick?.video){const old=!!nativeVideo;nativeVideo=pick.video;phoneSrt=pick.srt;setFilename(nativeVideo.name);changeSource(old);}
+  else if(pick?.srt){phoneSrt=pick.srt;srtInput.value="";subtitleStatus();}
+  if(pick)$("#progress").textContent=nativeVideo?(phoneSrt?"Всё готово: нажми «Собрать Shorts»":"Видео готово, добавь SRT"):"Теперь выбери видео";
  }catch(e){
   // The previous copy is dropped when a new one starts.
-  nativeVideo=null;setFilename("");changeSource(false);
+  nativeVideo=null;phoneSrt=null;setFilename("");changeSource(false);
   status(e.message,true);$("#progress").textContent="Проверь сообщение об ошибке.";
  }finally{locks(false);}
 }
@@ -228,11 +234,11 @@ $("#make").onsubmit=wrap(async e=>{
  const form=new FormData(e.target),file=localVideo||uploader.files[0],srt=srtInput.files[0],useSidecar=!!(nativeVideo?.sidecar&&sidecar.checked&&!srt);
  if(!file&&!nativeVideo)throw Error("Укажи видео.");
  const d=await api("/api/state");if(!d.dependencies.ffmpeg||!d.dependencies.ffprobe)throw Error("Сначала установи FFmpeg / FFprobe. Инструкция в README.");
- if(!srt&&!useSidecar&&!d.dependencies.asr)throw Error(android?"Выбери файл SRT с субтитрами: распознавания речи в версии для Android нет.":"Нужен SRT или автоматическое распознавание. Для распознавания запусти ENABLE-EXTRAS.cmd.");
- if(form.has("mute")&&!srt&&!useSidecar)throw Error("При отключении звука приложи SRT.");
+ if(!srt&&!phoneSrt&&!useSidecar&&!d.dependencies.asr)throw Error(android?"Выбери файл SRT с субтитрами: распознавания речи в версии для Android нет.":"Нужен SRT или автоматическое распознавание. Для распознавания запусти ENABLE-EXTRAS.cmd.");
+ if(form.has("mute")&&!srt&&!phoneSrt&&!useSidecar)throw Error("При отключении звука приложи SRT.");
  if(dirty.size)throw Error("Сначала сохрани правки в открытой очереди.");
- const videoId=nativeVideo?.id||await pickFile(file),srtId=await pickFile(srt);
- const r=await api("/api/process",{...Object.fromEntries(form),video:videoId,srt:srtId,sidecar:useSidecar,rights:form.has("rights"),mute:form.has("mute"),crop:form.has("crop")});
+ const videoId=nativeVideo?.id||await pickFile(file),srtId=srt?await pickFile(srt):phoneSrt?.id||"";
+ const r=await api("/api/process",{...Object.fromEntries(form),video:videoId,srt:srtId,sidecar:useSidecar,rights:true,mute:form.has("mute"),crop:form.has("crop")});
  await waitJob(r.job);
  uploader.value="";name();
 });

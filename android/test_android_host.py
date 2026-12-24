@@ -90,6 +90,26 @@ class AndroidHostTests(unittest.TestCase):
         self.assertEqual(self.host.calls[-1], ('jobFinished', 3))
         self.assertFalse(list(self.desk.inbox.iterdir()))
 
+    def test_video_and_subtitles_survive_a_failed_job(self):
+        picked = self.pick()
+        source = self.root / 's.srt'
+        source.write_bytes(b'srt')
+        srt = self.desk.pick_srt(os.open(source, os.O_RDONLY | getattr(os, 'O_BINARY', 0)), 3, 'Серия 01.srt')
+        self.assertEqual(srt['name'], 'Серия 01.srt')
+
+        def fail(*args, **kwargs):
+            raise ValueError('Нет места')
+
+        def succeed(source, out, *args, **kwargs):
+            out.mkdir()
+            (out / 'queue.json').write_text(json.dumps({'results': []}))
+            return 1
+        with patch.object(self, 'subtitles', return_value=srt['id']):
+            self.run_job(picked, fail)
+            self.assertEqual({p.stem for p in self.desk.inbox.iterdir()}, {picked['id'], srt['id']})
+            self.assertEqual(self.run_job(picked, succeed)['state'], 'done')
+        self.assertFalse(list(self.desk.inbox.iterdir()))
+
     def test_restart_removes_stale_copies(self):
         self.pick()
         android_main.AndroidDesk(self.desk.root, self.host)

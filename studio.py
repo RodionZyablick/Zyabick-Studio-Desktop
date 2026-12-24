@@ -146,7 +146,7 @@ def spoken(cues):
         result.append(c)
     return result
 
-def phrases(cues,most=3,max_chars=24):
+def phrases(cues,most=3,max_chars=26):
     """Groups of one to three spoken words, without punctuation."""
     result=[]
     for c in cues:
@@ -170,22 +170,22 @@ WrapStyle: 2
 ScaledBorderAndShadow: yes
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Zyablick,{font},{size},&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,{bold},0,0,0,{stretch},100,1,0,1,2.5,1,2,20,20,{margin},1
+Style: Zyablick,{font},{size},&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,{bold},0,0,0,100,100,0,0,1,2.2,0,2,0,0,{margin},1
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
-def karaoke_files(folder,cues,height=1080,accent='#FFF000',font=None):
+def karaoke_files(folder,cues,height=1080,accent='#FFFF00',font=None):
     """Channel captions: capitals, up to three words, the spoken word in the accent colour."""
     accent='&H00'+accent[5:7]+accent[3:5]+accent[1:3]+'&'
-    family,bold=font or ('Arial',True)
-    # Arial is widened to the proportions of the channel's lettering; an own font stays as drawn.
-    size=50;stretch=100 if font else 122
-    srt=[];ass=[KARAOKE_HEADER.format(height=height,font=family,size=size,bold=-1 if bold else 0,stretch=stretch,margin=round(height*.126))]
+    family,bold=font or ('Zyablick Caps',False)
+    # Capitals 32 px high on a line 917 px from the top, measured on the channel's videos.
+    size=55.5
+    srt=[];ass=[KARAOKE_HEADER.format(height=height,font=family,size=size,bold=-1 if bold else 0,margin=round(height*.14))]
     for n,group in enumerate(phrases(spoken(cues)),1):
         words=[w.upper() for *_,w in group]
         srt.append(f"{n}\n{timefmt(group[0][0])} --> {timefmt(group[-1][1])}\n{' '.join(w for *_,w in group)}\n\n")
         # Long groups get narrower letters instead of leaving the frame.
-        wide=len(' '.join(words));fit=rf'{{\fscx{round(stretch*25/wide)}}}' if wide>25 else ''
+        wide=len(' '.join(words));fit=rf'{{\fscx{round(2700/wide)}}}' if wide>27 else ''
         for i,(a,b,_) in enumerate(group):
             end=group[i+1][0] if i+1<len(group) else b
             if timefmt(a,True)==timefmt(end,True):continue
@@ -208,8 +208,8 @@ def font_family(path):
     return names[1],'bold' in names.get(2,'').lower()
 
 def own_font(folder=Path(__file__).resolve().parent/'fonts'):
-    """The first font that the user put into the fonts folder, or None."""
-    for path in sorted(Path(folder).glob('*')):
+    """The caption font: one put into the fonts folder by the user, else the drawn Zyablick Caps."""
+    for path in sorted(Path(folder).glob('*'),key=lambda p:(p.name=='ZyablickCaps.ttf',p.name)):
         if path.suffix.lower() in ('.ttf','.otf'):
             try:return path,font_family(path)
             except (KeyError,struct.error,UnicodeDecodeError,OSError):continue

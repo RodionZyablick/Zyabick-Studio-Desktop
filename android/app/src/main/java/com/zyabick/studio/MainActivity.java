@@ -44,7 +44,9 @@ import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.file.Files;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 /** One WebView with the same interface as the desktop window. */
 public final class MainActivity extends Activity {
@@ -133,8 +135,10 @@ public final class MainActivity extends Activity {
                 + (error == null ? json : JSONObject.quote(error)) + ")");
     }
 
-    private void choose(int request, String type) {
-        startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(type), request);
+    private void choose(int request, boolean several) {
+        // Android has no MIME type for .srt, so the picker must show every file.
+        startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+                .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, several), request);
     }
 
     @Override
@@ -146,22 +150,45 @@ public final class MainActivity extends Activity {
         } else if (request == PICK_VIDEO && pickCall != null) {
             String call = pickCall;
             pickCall = null;
-            if (uri == null) reply(call, "null", null);
-            else Engine.run(() -> importVideo(uri), (value, error) -> reply(call, value, error));
+            List<Uri> files = new ArrayList<>();
+            ClipData several = result == RESULT_OK && data != null ? data.getClipData() : null;
+            if (several != null) for (int i = 0; i < several.getItemCount(); i++) files.add(several.getItemAt(i).getUri());
+            else if (uri != null) files.add(uri);
+            if (files.isEmpty()) reply(call, "null", null);
+            else Engine.run(() -> importFiles(files), (value, error) -> reply(call, value, error));
         }
     }
 
-    private String importVideo(Uri uri) throws IOException {
-        ContentResolver resolver = getContentResolver();
+    /** One video, one SRT, or both picked together. */
+    private String importFiles(List<Uri> files) throws IOException {
+        Uri video = null, subtitles = null;
+        for (Uri uri : files) {
+            boolean srt = name(uri).toLowerCase(Locale.ROOT).endsWith(".srt");
+            if (srt ? subtitles != null : video != null) throw new IOException("Выбери одно видео и один SRT к нему.");
+            if (srt) subtitles = uri;
+            else video = uri;
+        }
+        // Subtitles are small: a wrong one is reported before a long copy.
+        String srt = subtitles == null ? "null" : importFile(subtitles, true);
+        return "{\"video\":" + (video == null ? "null" : importFile(video, false)) + ",\"srt\":" + srt + "}";
+    }
+
+    private String name(Uri uri) {
         String name = "video";
-        try (Cursor c = resolver.query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+        try (Cursor c = getContentResolver().query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
             if (c != null && c.moveToFirst() && c.getString(0) != null) name = c.getString(0);
         }
+        return name;
+    }
+
+    private String importFile(Uri uri, boolean subtitles) throws IOException {
+        ContentResolver resolver = getContentResolver();
         String type = resolver.getType(uri);
         ParcelFileDescriptor file = resolver.openFileDescriptor(uri, "r");
         if (file == null) throw new FileNotFoundException("Файл недоступен.");
         long size = file.getStatSize();
-        return Engine.call("pick", file.detachFd(), size, name, type == null ? "" : type);
+        return subtitles ? Engine.call("pick_srt", file.detachFd(), size, name(uri))
+                : Engine.call("pick", file.detachFd(), size, name(uri), type == null ? "" : type);
     }
 
     private String saveToGallery(String episode, String clip) throws IOException, JSONException {
@@ -238,7 +265,7 @@ public final class MainActivity extends Activity {
             runOnUiThread(() -> {
                 pickCall = call;
                 try {
-                    choose(PICK_VIDEO, "video/*");
+                    choose(PICK_VIDEO, true);
                 } catch (ActivityNotFoundException e) {
                     pickCall = null;
                     reply(call, null, "На телефоне нет приложения для выбора файлов.");
@@ -297,8 +324,7 @@ public final class MainActivity extends Activity {
             if (formFile != null) formFile.onReceiveValue(null);
             formFile = callback;
             try {
-                // Android has no MIME type for .srt, so the picker must show every file.
-                choose(PICK_FORM_FILE, "*/*");
+                choose(PICK_FORM_FILE, false);
             } catch (ActivityNotFoundException e) {
                 formFile = null;
                 return false;
