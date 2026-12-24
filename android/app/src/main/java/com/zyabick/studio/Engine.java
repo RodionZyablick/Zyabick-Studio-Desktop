@@ -110,13 +110,13 @@ final class Engine {
             app.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
         }
 
-        /** Puts a finished clip into Movies/Zyabick. Works with the screen off too. */
+        /** Puts a finished clip into Movies/ShiroCut. Works with the screen off too. */
         public void saveVideo(String path, String title) throws IOException {
             String name = title.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]", " ").replaceAll("\\s+", " ").trim();
             ContentValues values = new ContentValues();
             values.put(MediaStore.Video.Media.DISPLAY_NAME, (name.isEmpty() ? "Short" : name) + ".mp4");
             values.put(MediaStore.Video.Media.MIME_TYPE, "video/mp4");
-            values.put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/Zyabick");
+            values.put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/ShiroCut");
             values.put(MediaStore.Video.Media.IS_PENDING, 1);
             ContentResolver resolver = app.getContentResolver();
             Uri target = resolver.insert(MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values);

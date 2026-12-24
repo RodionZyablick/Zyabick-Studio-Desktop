@@ -46,7 +46,7 @@ public final class JobService extends Service {
             if (!active && running != null) running.end();
         });
         String text = count < 0 ? "Монтаж не завершён. Открой приложение, чтобы увидеть причину." : "Готово роликов: " + count;
-        manager(app).notify(RESULT, notification(app, "Zyabick Studio", text, false));
+        manager(app).notify(RESULT, notification(app, "ShiroCut", text, false));
     }
 
     private static NotificationManager manager(Context app) {

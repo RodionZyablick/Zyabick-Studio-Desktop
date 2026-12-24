@@ -11,3 +11,9 @@ Android APK: CPython via Chaquopy (MIT) https://chaquo.com/chaquopy/
 FFmpeg 7.1 with libx264, libass and their libraries (Termux builds, GPL-3.0):
 io.github.junkfood02.youtubedl-android ffmpeg and library 0.18.1, Maven Central.
 https://github.com/yausername/youtubedl-android
+
+Speech recognition: sherpa-onnx 2.0.4 and ONNX Runtime (Apache-2.0, MIT)
+https://github.com/k2-fsa/sherpa-onnx
+GigaAM v4 model (MIT) https://github.com/salute-developers/GigaAM
+LLVM libc++ runtime (Apache-2.0 with LLVM exceptions) from com.tencent:mmkv-shared 2.5.0
+Caption fonts: Russo One, Rubik Mono One, Prosto One, Lobster (SIL OFL 1.1), see fonts/licenses

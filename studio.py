@@ -177,15 +177,16 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 def karaoke_files(folder,cues,height=1080,accent='#FFFF00',font=None):
     """Channel captions: capitals, up to three words, the spoken word in the accent colour."""
     accent='&H00'+accent[5:7]+accent[3:5]+accent[1:3]+'&'
-    family,bold=font or ('Zyablick Caps',False)
-    # Capitals 32 px high on a line 917 px from the top, measured on the channel's videos.
-    size=55.5
-    srt=[];ass=[KARAOKE_HEADER.format(height=height,font=family,size=size,bold=-1 if bold else 0,margin=round(height*.14))]
+    # Capitals 32.4 px high on a line 917 px from the top, measured on the channel's videos.
+    size=round(font.size(32.4),1) if font else 45
+    margin=round(height*163/1080-(font.below(size) if font else 10))
+    srt=[];ass=[KARAOKE_HEADER.format(height=height,font=font.family if font else 'Arial',size=size,bold=-1 if font is None or font.bold else 0,margin=margin)]
     for n,group in enumerate(phrases(spoken(cues)),1):
         words=[w.upper() for *_,w in group]
         srt.append(f"{n}\n{timefmt(group[0][0])} --> {timefmt(group[-1][1])}\n{' '.join(w for *_,w in group)}\n\n")
         # Long groups get narrower letters instead of leaving the frame.
-        wide=len(' '.join(words));fit=rf'{{\fscx{round(2700/wide)}}}' if wide>27 else ''
+        text=' '.join(words);wide=font.width(text,size)+len(text) if font else 34*len(text)
+        fit=rf'{{\fscx{int(103000/wide)}}}' if wide>1030 else ''
         for i,(a,b,_) in enumerate(group):
             end=group[i+1][0] if i+1<len(group) else b
             if timefmt(a,True)==timefmt(end,True):continue
@@ -194,8 +195,28 @@ def karaoke_files(folder,cues,height=1080,accent='#FFFF00',font=None):
     (folder/'Short.srt').write_text(''.join(srt),encoding='utf-8')
     (folder/'Short.ass').write_text(''.join(ass),encoding='utf-8')
 
-def font_family(path):
-    """(family, is bold) from the name table of a TTF or OTF file."""
+@dataclass(frozen=True)
+class Font:
+    """What captions need to know about a TTF or OTF file."""
+    path: Path
+    family: str
+    bold: bool
+    ascent: int
+    descent: int
+    capital: int
+    unit: int
+    widths: dict
+
+    def size(self,capital):
+        """ASS font size that makes capitals this many pixels high."""
+        return capital*(self.ascent+self.descent)/self.capital
+    def below(self,size):
+        return size*self.descent/(self.ascent+self.descent)
+    def width(self,text,size):
+        usual=self.widths.get(ord('О'),self.unit)
+        return sum(self.widths.get(ord(c),usual) for c in text)*size/(self.ascent+self.descent)
+
+def read_font(path):
     data=Path(path).read_bytes()
     tables={data[o:o+4]:struct.unpack_from('>II',data,o+8) for o in range(12,12+16*struct.unpack_from('>H',data,4)[0],16)}
     base,_=tables[b'name'];_,count,strings=struct.unpack_from('>HHH',data,base)
@@ -205,15 +226,43 @@ def font_family(path):
         if platform==3 and name in (1,2) and (lang==0x409 or name not in names):
             start=base+strings+offset
             names[name]=data[start:start+length].decode('utf-16-be')
-    return names[1],'bold' in names.get(2,'').lower()
+    unit=struct.unpack_from('>H',data,tables[b'head'][0]+18)[0]
+    os2=tables[b'OS/2'][0]
+    ascent,descent=struct.unpack_from('>HH',data,os2+74)
+    capital=struct.unpack_from('>h',data,os2+88)[0] if struct.unpack_from('>H',data,os2)[0]>=2 else 0
+    many=struct.unpack_from('>H',data,tables[b'hhea'][0]+34)[0]
+    advance=lambda g:struct.unpack_from('>H',data,tables[b'hmtx'][0]+4*min(g,many-1))[0]
+    widths={};cmap=tables[b'cmap'][0]
+    for i in range(struct.unpack_from('>H',data,cmap+2)[0]):
+        platform,_,offset=struct.unpack_from('>HHI',data,cmap+4+8*i)
+        t=cmap+offset
+        if platform not in (0,3) or struct.unpack_from('>H',data,t)[0]!=4:continue
+        n=struct.unpack_from('>H',data,t+6)[0]//2
+        ends,starts,deltas,ranges=(struct.unpack_from(f'>{n}H',data,t+o) for o in (14,16+2*n,16+4*n,16+6*n))
+        for k in range(n):
+            for c in range(starts[k],min(ends[k],0x4FF)+1):
+                if ranges[k]:
+                    g=struct.unpack_from('>H',data,t+16+6*n+2*k+ranges[k]+2*(c-starts[k]))[0]
+                    g=(g+deltas[k])&0xFFFF if g else 0
+                else:g=(c+deltas[k])&0xFFFF
+                if g:widths[c]=advance(g)
+        break
+    return Font(Path(path),names[1],'bold' in names.get(2,'').lower(),ascent,descent,capital if capital>0 else round(unit*.7),unit,widths)
 
-def own_font(folder=Path(__file__).resolve().parent/'fonts'):
-    """The caption font: one put into the fonts folder by the user, else the drawn Zyablick Caps."""
-    for path in sorted(Path(folder).glob('*'),key=lambda p:(p.name=='ZyablickCaps.ttf',p.name)):
+FONTS=Path(__file__).resolve().parent/'fonts'
+CAPS='ZyablickCaps.ttf'
+def fonts(folder=None):
+    """Caption fonts by file name, the drawn one first. Files put there by the user count too."""
+    found={}
+    for path in sorted(Path(folder or FONTS).glob('*'),key=lambda p:(p.name!=CAPS,p.name)):
         if path.suffix.lower() in ('.ttf','.otf'):
-            try:return path,font_family(path)
-            except (KeyError,struct.error,UnicodeDecodeError,OSError):continue
-    return None
+            try:found[path.name]=read_font(path)
+            except (KeyError,struct.error,UnicodeDecodeError,OSError,ZeroDivisionError):continue
+    return found
+
+def pick_font(name='',folder=None):
+    have=fonts(folder)
+    return have.get(name) or next(iter(have.values()),None)
 
 def write_texts(folder,meta):
     (folder/'YouTube.json').write_text(json.dumps(meta,ensure_ascii=False,indent=2),encoding='utf-8')

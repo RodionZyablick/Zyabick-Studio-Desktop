@@ -19,8 +19,8 @@ android {
         applicationId = "com.zyabick.studio"
         minSdk = 29
         targetSdk = 36
-        versionCode = 80000
-        versionName = "0.8.0"
+        versionCode = 90000
+        versionName = "0.9.0"
         ndk { abiFilters += targetAbis }
     }
 
@@ -53,14 +53,14 @@ android {
         jniLibs {
             // FFmpeg is started as a program, so it must be unpacked to disk by the installer.
             useLegacyPackaging = true
-            keepDebugSymbols += "**/libff*.so"
+            keepDebugSymbols += listOf("**/libff*.so", "**/libspeech.so", "**/libonnxruntime.so")
         }
     }
 }
 
 val engineSources = tasks.register<Sync>("engineSources") {
     from(rootProject.file("..")) {
-        include("app.py", "autocut.py", "episode.py", "studio.py", "styles.py", "titles.py", "titles.json", "youtube.py",
+        include("app.py", "autocut.py", "episode.py", "studio.py", "styles.py", "titles.py", "titles.json", "youtube.py", "asr.py",
                 "fonts/*.ttf", "fonts/*.otf", "batch_upload.py",
                 "schedule_release.py", "upload_private.py", "ui/**", "demo/**")
     }
@@ -89,6 +89,10 @@ dependencies {
     // FFmpeg 7.1 from Termux with libx264 and libass (GPL-3.0); "library" carries the C++/OpenSSL/expat it links to.
     ffmpegPackages("io.github.junkfood02.youtubedl-android:ffmpeg:0.18.1@aar")
     ffmpegPackages("io.github.junkfood02.youtubedl-android:library:0.18.1@aar")
+    // Only its libc++_shared.so: the speech engine needs a newer C++ runtime than FFmpeg has.
+    ffmpegPackages("com.tencent:mmkv-shared:2.5.0@aar")
+    // Speech recognition engine (Apache-2.0). The model is downloaded by the app when it is first needed.
+    ffmpegPackages("k2fsa:sherpa-onnx:2.0.4:android-aarch64-termux-shared@tar.bz2")
 }
 
 abstract class PrepareFfmpeg @Inject constructor(private val exec: ExecOperations) : DefaultTask() {

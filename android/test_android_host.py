@@ -115,8 +115,8 @@ class AndroidHostTests(unittest.TestCase):
         android_main.AndroidDesk(self.desk.root, self.host)
         self.assertFalse(list(self.desk.inbox.iterdir()))
 
-    def test_no_speech_or_google(self):
-        with patch('app.Desk.dep', return_value={**READY, 'asr': True, 'youtube': True}):
+    def test_speech_needs_the_model(self):
+        with patch('app.autocut.binary', return_value='x'):
             self.assertEqual(self.desk.dep(), {**READY, 'asr': False, 'youtube': False})
 
     def test_ffmpeg_failure_shows_the_reason(self):

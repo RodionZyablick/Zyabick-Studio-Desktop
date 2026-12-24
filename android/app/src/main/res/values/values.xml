@@ -1,12 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Zyabick Studio</string>
-    <color name="base">#101017</color>
-    <color name="logo_back">#242038</color>
+    <string name="app_name">ShiroCut</string>
+    <color name="base">#0b0b0d</color>
+    <color name="logo_back">#0b0b0d</color>
     <style name="Studio" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowBackground">@color/base</item>
         <item name="android:colorPrimary">@color/base</item>
-        <item name="android:colorAccent">#C6B4FF</item>
+        <item name="android:colorAccent">#FFFF00</item>
         <item name="android:statusBarColor">@color/base</item>
         <item name="android:navigationBarColor">@color/base</item>
     </style>

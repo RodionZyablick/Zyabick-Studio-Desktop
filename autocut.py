@@ -38,8 +38,8 @@ class MediaCommandError(RuntimeError):
     pass
 
 
-def run(cmd, path=None):
-    proc = subprocess.run(cmd, cwd=path, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=FLAGS)
+def run(cmd, path=None, env=None):
+    proc = subprocess.run(cmd, cwd=path, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=FLAGS)
     if proc.returncode:
         raise MediaCommandError(proc.stderr.decode('utf-8', errors='replace').strip()[-1800:] or 'Ошибка обработки видео.')
     return proc.stdout

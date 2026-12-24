@@ -123,7 +123,7 @@ class Account:
                 mine = hmac.compare_digest(query.get('state', [''])[0].encode(), state.encode())
                 if mine:
                     got.update({k: query[k][0] for k in ('code', 'error') if k in query})
-                text = 'Готово. Вернись в Zyabick Studio.' if mine and 'code' in got else 'Вход не выполнен. Вернись в Zyabick Studio.'
+                text = 'Готово. Вернись в ShiroCut.' if mine and 'code' in got else 'Вход не выполнен. Вернись в ShiroCut.'
                 page = f'<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width"><body style="font:20px sans-serif;background:#0b0b0d;color:#fff;padding:32px">{text}'.encode()
                 self.send_response(200 if mine else 404)
                 self.send_header('Content-Type', 'text/html; charset=utf-8')

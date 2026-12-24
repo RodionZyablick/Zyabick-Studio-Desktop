@@ -26,17 +26,14 @@ class Captions(unittest.TestCase):
         self.assertEqual(left.words,'три четыре')
         self.assertAlmostEqual(left.start,.1)
         self.assertEqual(studio.remap([Cue(10,14,'вся фраза')],[(13,30)])[0].words,'вся фраза')
-    def test_reads_font_name(self):
-        def name(items):
-            text=b''.join(t.encode('utf-16-be') for _,t in items);rec=b'';at=0
-            for n,t in items:
-                size=len(t)*2;rec+=struct.pack('>6H',3,1,0x409,n,size,at);at+=size
-            return struct.pack('>HHH',0,len(items),6+len(rec))+rec+text
-        table=name([(1,'Мой Шрифт'),(2,'Bold')])
+    def test_every_font_is_usable(self):
         with tempfile.TemporaryDirectory() as d:
-            (Path(d)/'a.ttf').write_bytes(b'broken')
-            (Path(d)/'b.ttf').write_bytes(b'\0\1\0\0'+struct.pack('>4H',1,0,0,0)+b'name'+struct.pack('>III',0,28,len(table))+table)
-            self.assertEqual(studio.own_font(d)[1],('Мой Шрифт',True))
+            (Path(d)/'broken.ttf').write_bytes(b'broken')
+            self.assertEqual(studio.fonts(d),{})
+        have=studio.fonts();self.assertEqual(next(iter(have)),studio.CAPS);self.assertGreaterEqual(len(have),5)
+        for f in have.values():
+            for c in 'ЁЖЩЪЯIЇЄ09':self.assertIn(ord(c),f.widths,f.family)
+            self.assertLess(abs(f.capital/f.unit-.7),.12,f.family)
 
 class Texts(unittest.TestCase):
     cues=[Cue(1,3,'Ну.'),Cue(4,6,'Что ты собираешься сделать?'),Cue(8,9,'Не буди во мне зверя...'),Cue(10,20,'Это очень длинная реплика, которая никак не подойдёт для заголовка ролика')]

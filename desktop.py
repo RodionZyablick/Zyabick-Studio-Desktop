@@ -48,7 +48,7 @@ def main():
         background.start()
         api=NativeDialog(server.desk,webview)
         webview.settings['OPEN_EXTERNAL_LINKS_IN_BROWSER']=True
-        api._window=webview.create_window('Zyabick Studio · Desktop',url=f'http://{server.host}/#{server.desk.secret}',
+        api._window=webview.create_window('ShiroCut',url=f'http://{server.host}/#{server.desk.secret}',
                      js_api=api,width=1300,height=880,min_size=(850,620),background_color='#111019',text_select=True)
         try:
             webview.start(gui='edgechromium' if sys.platform=='win32' else None,private_mode=True,debug=False)

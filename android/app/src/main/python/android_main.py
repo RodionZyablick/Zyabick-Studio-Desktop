@@ -37,6 +37,7 @@ def prepare_ffmpeg(native, files, cache, stamp):
     fonts = files / 'fonts.conf'
     fonts.write_text(FONTS.format(cache=cache / 'fontconfig'), encoding='utf-8')
     os.environ.update(ZYABICK_FFMPEG=str(native / 'libffmpeg.so'), ZYABICK_FFPROBE=str(native / 'libffprobe.so'),
+                      ZYABICK_ASR=str(native / 'libspeech.so'), ZYABICK_ASR_LIBS=str(native),
                       LD_LIBRARY_PATH=str(libraries), FONTCONFIG_FILE=str(fonts), TMPDIR=str(cache))
 
 
@@ -76,8 +77,8 @@ class AndroidDesk(app.Desk):
                 p.unlink(missing_ok=True)
 
     def dep(self):
-        # Speech recognition and the Google libraries are not part of the APK.
-        return {**super().dep(), 'asr': False, 'youtube': False}
+        # Publishing uses youtube.py; the Google libraries are not part of the APK.
+        return {**super().dep(), 'youtube': False}
 
     def new_job(self, label, fn, cleanup=(), keep_on_failure=()):
         def work(report):

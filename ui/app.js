@@ -59,7 +59,7 @@ async function refresh(){
  const d=app.dependencies,ok=d.ffmpeg&&d.ffprobe;
  $("#deps").textContent=!ok?(android?"FFmpeg не запускается":"Нужен FFmpeg, см. README"):app.youtube?app.youtube.title:"Готов к монтажу";
  $("#deps").className=ok?"":"warning";
- $("#language-row").hidden=!d.asr;
+ $("#language-row").hidden=!d.asr||app.speech.ready;
  const q=$("#queues");q.replaceChildren();q.hidden=!app.queues.length;
  if(!app.queues.includes(selected))selected=app.queues[0]||"";
  app.queues.forEach(x=>{const m=/_(\d{4})(\d\d)(\d\d)_(\d\d)(\d\d)/.exec(x);q.add(new Option(m?`${m[3]}.${m[2]}, ${m[4]}:${m[5]}`:x,x,x===selected,x===selected));});
@@ -121,7 +121,7 @@ async function showQueue(){
   if(live&&!r.upload&&!r.pending){const p=btn("Опубликовать","go");publish([r.folder],p);row.append(p);}
   if(r.pending){const again=btn("В Studio его нет, повторить");again.onclick=wrap(async()=>{await api("/api/retry",{episode:selected,clip:r.folder});await showQueue();});row.append(again);}
   if(android){
-   if(!r.saved){const s=btn("В галерею");s.onclick=wrap(async()=>{await onPhone("saveClip",selected,r.folder);await showQueue();status("Сохранено в Movies/Zyabick.");});row.append(s);}
+   if(!r.saved){const s=btn("В галерею");s.onclick=wrap(async()=>{await onPhone("saveClip",selected,r.folder);await showQueue();status("Сохранено в Movies/ShiroCut.");});row.append(s);}
    const s=btn("Поделиться");s.onclick=wrap(()=>onPhone("shareClip",selected,r.folder));row.append(s);
   }
   const more=node("details"),form=node("form"),sent=!!(r.upload||r.pending);more.append(node("summary",sent?"Подробности":"Изменить текст"),form);card.append(more);
@@ -143,14 +143,14 @@ async function showQueue(){
 }
 
 function subtitles(){return srtInput.files[0]?.name||phoneSrt?.name||(nativeVideo?.sidecar&&sidecar.checked?nativeVideo.sidecar:"");}
-function canGo(){$("#go").disabled=busy||!(nativeVideo||localVideo)||!(subtitles()||app.dependencies?.asr);}
+function canGo(){$("#go").disabled=busy||!(nativeVideo||localVideo)||!(subtitles()||app.dependencies?.asr||app.speech?.possible);}
 function source(){
  const video=nativeVideo||localVideo,srt=subtitles(),asr=!!app.dependencies?.asr;
  $("#files").hidden=!video&&!srt;$("#filename").textContent=video?.name||"не выбрано";
- $("#subtitle-status").textContent=srt||(asr?"распознаю речь сам":"нужен файл SRT");
+ $("#subtitle-status").textContent=srt||(asr||app.speech?.possible?"распознаю речь":"нужен файл SRT");
  $("#add-srt").hidden=!!srt||!video;$("#sidecar-row").hidden=!nativeVideo?.sidecar||!!srtInput.files[0];
  stage.classList.toggle("full",!!video);
- if(!stage.classList.contains("work"))caption(video?make.elements.title.value.trim()||"ГОТОВО К МОНТАЖУ":srt?"ТЕПЕРЬ ВЫБЕРИ ВИДЕО":asr?"ВЫБЕРИ ВИДЕО":"ВЫБЕРИ ВИДЕО И SRT");
+ if(!stage.classList.contains("work"))caption(video?make.elements.title.value.trim()||"ГОТОВО К МОНТАЖУ":srt?"ТЕПЕРЬ ВЫБЕРИ ВИДЕО":"ВЫБЕРИ ВИДЕО");
  const s=app.settings||{};
  $("#plan-note").textContent=[android&&s.save?"сохраню в галерею":"",s.auto&&app.youtube?"опубликую "+plan():""].filter(Boolean).join(", ").replace(/^./,c=>"После монтажа "+c);
  canGo();
@@ -183,6 +183,10 @@ stage.ondrop=e=>{e.preventDefault();if(busy)return;const f=[...e.dataTransfer.fi
 $("#look").onchange=e=>{const square=e.target.value==="zyablick";make.elements.seconds.value=square?32:44;$("#crop-row").hidden=square;$("#stage-top").textContent=square?"1:1 · 60 к/с · 32 с":"9:16 · 30 к/с · 44 с";};
 make.onsubmit=wrap(async()=>{
  unsaved();view("create");
+ if(!subtitles()&&!app.dependencies.asr){
+  if(!confirm(`Чтобы распознавать речь без SRT, нужно один раз скачать ${app.speech.size} МБ. Дальше всё работает без интернета. Скачать сейчас?`)){status("Можно добавить готовый файл SRT.");return;}
+  await waitJob((await api("/api/speech",{})).job);
+ }
  const form=new FormData(make),srt=srtInput.files[0],useSidecar=!!(nativeVideo?.sidecar&&sidecar.checked&&!srt);
  const videoId=nativeVideo?.id||await send(localVideo),srtId=srt?await send(srt):phoneSrt?.id||"";
  const r=await waitJob((await api("/api/process",{...Object.fromEntries(form),video:videoId,srt:srtId,sidecar:useSidecar,rights:true,mute:form.has("mute"),crop:form.has("crop")})).job);
@@ -193,12 +197,20 @@ $("#reveal").onclick=wrap(async()=>{
  if(!android){await api("/api/reveal",{episode:selected});return;}
  const list=queueData.results.filter(r=>r.state==="ready_for_review"&&!r.saved);
  for(const [i,r] of list.entries()){working(`Сохраняю ${i+1} из ${list.length}`);await onPhone("saveClip",selected,r.folder);}
- rest();await showQueue();status(`Сохранено в Movies/Zyabick: ${clips(list.length)}.`);
+ rest();await showQueue();status(`Сохранено в Movies/ShiroCut: ${clips(list.length)}.`);
 });
 $("#queues").onchange=wrap(async e=>{const next=e.target.value;if(dirty.size){e.target.value=selected;unsaved();}selected=next;await showQueue();});
 
 const auto=$("#auto"),field$=n=>auto.querySelector(`[name=${n}]`);
+const fontNames={"ZyablickCaps.ttf":"Как на канале"};
+async function useFont(name){
+ try{const f=new FontFace("Pick",`url("/font/${encodeURIComponent(name)}")`);await f.load();document.fonts.forEach(x=>{if(x.family.replace(/"/g,"")==="Pick")document.fonts.delete(x);});document.fonts.add(f);document.documentElement.style.setProperty("--captions","Pick");}catch{}
+}
+$("#font").onchange=async e=>{try{await api("/api/settings",{font:e.target.value});await useFont(e.target.value);app.settings.font=e.target.value;scrollTo({top:0,behavior:"smooth"});}catch(x){status(x.message,true);}};
 function settings(){
+ const list=$("#font");
+ if(!list.options.length){Object.entries(app.fonts).forEach(([k,v])=>list.add(new Option(fontNames[k]||v,k)));useFont(app.settings.font);}
+ list.value=app.settings.font;
  const s=app.settings;$("#linked").hidden=!app.youtube;$("#connect").hidden=!!app.youtube;$("#channel-name").textContent=app.youtube?.title||"";
  $("#save-row").hidden=!android;field$("save").checked=s.save;field$("auto").checked=s.auto;
  auto.querySelector(`[value=${s.mode}]`).checked=true;$("#times-row").hidden=s.mode!=="schedule";

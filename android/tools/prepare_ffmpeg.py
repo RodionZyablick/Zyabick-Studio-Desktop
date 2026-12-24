@@ -1,10 +1,11 @@
 """Pick FFmpeg, FFprobe and only the libraries they link to out of the Maven packages.
 
-Usage: prepare_ffmpeg.py OUTPUT ABI[,ABI] FFMPEG.aar LIBRARY.aar
+Usage: prepare_ffmpeg.py OUTPUT ABI[,ABI] FFMPEG.aar LIBRARY.aar [SPEECH.tar.bz2]
 The result per ABI: libffmpeg.so and libffprobe.so (programs) and libffdeps.so (a ZIP of
 shared libraries under their real sonames, unpacked by android_main.py on first start).
+For arm64 also libspeech.so (sherpa-onnx-offline) with its libonnxruntime.so and libc++_shared.so.
 """
-import io, posixpath, shutil, stat, struct, sys, zipfile
+import hashlib, io, posixpath, shutil, stat, struct, sys, tarfile, zipfile
 from pathlib import Path
 
 # Provided by every Android version.
@@ -43,6 +44,25 @@ class Libraries:
         return self.zip.read(item)
 
 
+SPEECH_SHA256 = '3f4332795bed6fccc0984fc19f715bf6858f0155d285148aa6a3158d6a0a6c31'
+SPEECH = {'bin/sherpa-onnx-offline': 'libspeech.so', 'lib/libonnxruntime.so': 'libonnxruntime.so'}
+
+
+def prepare_speech(folder, archive, packages):
+    if hashlib.sha256(Path(archive).read_bytes()).hexdigest() != SPEECH_SHA256:
+        raise SystemExit('The speech engine archive is not the expected one')
+    left = dict(SPEECH)
+    with tarfile.open(archive) as tar:
+        for item in tar:
+            target = left.pop('/'.join(item.name.split('/')[1:]), None)
+            if target:
+                (folder / target).write_bytes(tar.extractfile(item).read())
+    runtime = [p for p in packages if 'jni/arm64-v8a/libmmkv.so' in p.namelist()]
+    (folder / 'libc++_shared.so').write_bytes(runtime[0].read('jni/arm64-v8a/libc++_shared.so'))
+    if left:
+        raise SystemExit(f'Missing in the speech engine archive: {list(left)}')
+
+
 def prepare(output, abi, packages):
     folder = output / abi
     folder.mkdir(parents=True)
@@ -77,9 +97,12 @@ def main():
     output, abis = Path(sys.argv[1]), sys.argv[2].split(',')
     if output.exists():
         shutil.rmtree(output)
-    packages = [zipfile.ZipFile(p) for p in sys.argv[3:]]
+    packages = [zipfile.ZipFile(p) for p in sys.argv[3:] if p.endswith('.aar')]
     for abi in abis:
         prepare(output, abi, packages)
+        for archive in sys.argv[3:]:
+            if archive.endswith('.tar.bz2') and abi == 'arm64-v8a':
+                prepare_speech(output / abi, archive, packages)
 
 
 if __name__ == '__main__':

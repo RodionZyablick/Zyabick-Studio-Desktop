@@ -52,7 +52,7 @@ class DeskTests(unittest.TestCase):
     def test_assets_and_token(self):
         status,h,b=self.req('/',key=False)
         self.assertEqual(status,200)
-        self.assertIn('Zyabick Studio',b.decode())
+        self.assertIn('ShiroCut',b.decode())
         self.assertIn("frame-ancestors 'none'",h['Content-Security-Policy'])
         for p in ('/app.js','/style.css'):
             self.assertEqual(self.req(p,key=False)[0],200)
@@ -87,7 +87,7 @@ class DeskTests(unittest.TestCase):
     def test_job_cleanup_and_queue(self):
         src=self.import_('test.mp4',b'video')
         sub=self.import_('test.srt',b'srt')
-        def fake(src,dest,work,*args,progress,edit_style,look,event,part):
+        def fake(src,dest,work,*args,progress,edit_style,look,event,part,speech,font):
             self.assertEqual((look,event,part),('classic','',None))
             dest.mkdir()
             (dest/'queue.json').write_text(json.dumps({'privacy':'local_only','source':'internal','results':[]}))

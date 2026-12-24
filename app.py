@@ -7,12 +7,12 @@ from datetime import datetime
 from importlib.util import find_spec
 import argparse, hmac, json, os, re, secrets, shutil, stat, subprocess, sys, threading, time, webbrowser
 
-import autocut, episode, studio, styles, titles, youtube, batch_upload, schedule_release
+import asr, autocut, episode, studio, styles, titles, youtube, batch_upload, schedule_release
 from upload_private import selected_channel
 
 HOME = Path(__file__).resolve().parent
 UI = HOME / 'ui'
-ASSETS = {'/':'index.html','/app.js':'app.js','/style.css':'style.css'}
+ASSETS = {'/':'index.html','/cat.svg':'cat.svg','/app.js':'app.js','/style.css':'style.css'}
 EP = re.compile(r'Episode_[0-9]{8}_[0-9]{6}_[0-9a-f]{6}')
 SHORT = re.compile(r'Short_(?:0[1-9]|1[0-9]|20)')
 VID = re.compile(r'[A-Za-z0-9_-]{11}')
@@ -21,7 +21,7 @@ EXT = frozenset('.mp4 .mkv .mov .avi .m4v .webm .ts .srt .json'.split())
 MEDIA = {'Short_Final.mp4':'video/mp4','Short.srt':'application/x-subrip','YouTube.txt':'text/plain; charset=utf-8',
          'YouTube.json':'application/json'}
 GB = 1024**3
-SETTINGS = {'save':True,'auto':False,'mode':'schedule','times':['12:00','16:00','20:00'],'kids':None,'synthetic':None}
+SETTINGS = {'save':True,'auto':False,'mode':'schedule','times':['12:00','16:00','20:00'],'kids':None,'synthetic':None,'font':studio.CAPS}
 MAX_SRT_BYTES = 32*1024**2
 
 def adjacent_srt(video):
@@ -63,7 +63,9 @@ class Desk:
         self.api=None
         self.channel=None
         self.can_schedule=False
+        self.fonts=studio.fonts()
         self.account=youtube.Account(self.root/'.youtube.json')
+        self.speech=asr.Speech(self.root/'.speech')
         self.settings=dict(SETTINGS)
         try:self.settings.update({k:v for k,v in read_json(self.root/'.settings.json').items() if k in SETTINGS})
         except (OSError,ValueError,AttributeError):pass
@@ -94,7 +96,7 @@ class Desk:
         for name in ('ffmpeg','ffprobe'):
             try:result[name]=bool(autocut.binary(name))
             except ValueError:result[name]=False
-        result['asr']=find_spec('faster_whisper') is not None
+        result['asr']=self.speech.ready() or find_spec('faster_whisper') is not None
         result['youtube']=find_spec('googleapiclient') is not None and find_spec('google_auth_oauthlib') is not None
         return result
 
@@ -115,7 +117,8 @@ class Desk:
 
     def state(self):
         with self.lock:
-            return {'settings':self.settings,'youtube':self.account.channel,'dependencies':self.dep(),'active':self.active,'jobs':self.jobs.copy(),
+            return {'settings':self.settings,'fonts':{k:v.family for k,v in self.fonts.items()},
+                    'speech':{'ready':self.speech.ready(),'possible':self.speech.possible(),'size':self.speech.download_size()},'youtube':self.account.channel,'dependencies':self.dep(),'active':self.active,'jobs':self.jobs.copy(),
                     'queues':[x.name for x in sorted(self.root.glob('Episode_*'),reverse=True) if EP.fullmatch(x.name) and (x/'queue.json').is_file()][:80],
                     'channel':{'id':self.channel['id'],'title':self.channel['snippet']['title'],'can_schedule':self.can_schedule} if self.channel else None}
 
@@ -225,12 +228,12 @@ class Desk:
         if mute and srt is None:raise ValueError('Если отключён источник звука, приложи SRT.')
         dep=self.dep()
         if not dep['ffmpeg'] or not dep['ffprobe']:raise ValueError('Сначала установи FFmpeg и FFprobe.')
-        if srt is None and not dep['asr']:raise ValueError('Для автоматических субтитров нужны зависимости; можно приложить SRT.')
+        if srt is None and not dep['asr']:raise ValueError('Приложи SRT или установи распознавание речи.')
         dest=self.root/('Episode_'+datetime.now().strftime('%Y%m%d_%H%M%S_')+secrets.token_hex(3))
         def workfn(report):
             if subtitle_source=='adjacent' and adjacent_srt(src[0])!=srt[0]:
                 raise ValueError('SRT рядом с видео недоступен. Выбери другой файл субтитров.')
-            count=episode.process(src[0],dest,work,entities,srt[0] if srt else None,lang,maximum,secs,mode,crop,mute,progress=report,edit_style=style,look=look,event=event,part=part)
+            count=episode.process(src[0],dest,work,entities,srt[0] if srt else None,lang,maximum,secs,mode,crop,mute,progress=report,edit_style=style,look=look,event=event,part=part,speech=self.speech,font=self.settings['font'])
             data=read_json(dest/'queue.json')
             data['source']=src[1]
             data['subtitle_source']=subtitle_source
@@ -273,6 +276,9 @@ class Desk:
             if b['mode'] not in ('schedule','now','private'):raise ValueError('Неизвестный способ публикации.')
             new['mode']=b['mode']
         if 'times' in b:new['times']=youtube.times(b['times'] if isinstance(b['times'],list) else [])
+        if 'font' in b:
+            if b['font'] not in self.fonts:raise ValueError('Такого шрифта нет.')
+            new['font']=b['font']
         for k in ('kids','synthetic'):
             if k in b:
                 if type(b[k])!=bool:raise ValueError('Ответь на оба вопроса YouTube о ролике.')
@@ -281,6 +287,8 @@ class Desk:
         if new['auto'] and None in (new['kids'],new['synthetic']):raise ValueError('Сначала ответь на вопросы YouTube о роликах.')
         episode.write_json(self.root/'.settings.json',new)
         self.settings=new
+    def learn_speech(self,b):
+        return self.new_job('Скачиваю модель речи · 0%',lambda report:self.speech.install(report) or {'speech':True})
     def yt_connect(self,b):
         key,client=self.given(b,'client',allow={'.json'})
         def run(report):
@@ -340,7 +348,7 @@ class Desk:
         dest=self.root/('Episode_'+datetime.now().strftime('%Y%m%d_%H%M%S_')+secrets.token_hex(3))
         def demo_job(report):
             count=episode.process(HOME/'demo/source.mp4',dest,'Демо · синтетический материал',
-                                  srt=HOME/'demo/source.srt',maximum=2,width=720,progress=report,demo=True,look='zyablick')
+                                  srt=HOME/'demo/source.srt',maximum=2,width=720,progress=report,demo=True,look='zyablick',font=self.settings['font'])
             return {'episode':dest.name,'count':count}
         return self.new_job('Запускаю демо…',demo_job)
 
@@ -482,10 +490,11 @@ class Handler(BaseHTTPRequestHandler):
         try:
             u=urlsplit(self.path);query=parse_qs(u.query);d=self.server.desk
             if self.headers.get('Host')!=self.server.host:raise PermissionError('Неверный адрес.')
+            if u.path.startswith('/font/') and unquote(u.path[6:]) in d.fonts:return self.send_file(d.fonts[unquote(u.path[6:])].path,'font/ttf')
             if u.path=='/caps.ttf':return self.send_file(HOME/'fonts/ZyablickCaps.ttf','font/ttf')
             if u.path in ASSETS:
                 path=UI/ASSETS[u.path]
-                return self.send_file(path,{'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8'}[path.suffix])
+                return self.send_file(path,{'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.svg':'image/svg+xml'}[path.suffix])
             self.check(query)
             if u.path=='/api/state':return self.send_json(d.state())
             if u.path=='/api/queue':return self.send_json(d.inspect(query.get('episode',[''])[0]))
@@ -513,7 +522,7 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(b,dict):raise ValueError('Ожидается объект JSON.')
             methods={'/api/process':d.process,'/api/demo':d.demo,'/api/reveal':d.reveal,'/api/edit':d.edit,'/api/connect':d.connect,
                      '/api/upload':d.upload,'/api/schedule':d.schedule,'/api/settings':d.configure,
-                     '/api/youtube':d.yt_connect,'/api/youtube/forget':d.yt_disconnect,'/api/publish':d.publish,'/api/retry':d.retry}
+                     '/api/youtube':d.yt_connect,'/api/youtube/forget':d.yt_disconnect,'/api/publish':d.publish,'/api/retry':d.retry,'/api/speech':d.learn_speech}
             if u.path not in methods:raise FileNotFoundError('Действие не найдено.')
             return self.send_json({'job':methods[u.path](b)})
         except (BrokenPipeError,ConnectionResetError):pass
@@ -533,7 +542,7 @@ def single_instance(root):
                 import fcntl
                 fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)
         except OSError as e:
-            raise RuntimeError('Zyabick Studio уже запущен для этой папки.') from e
+            raise RuntimeError('ShiroCut уже запущен для этой папки.') from e
         yield
 
 def main():
@@ -543,7 +552,7 @@ def main():
     a=p.parse_args()
     with single_instance(a.data), Server(Desk(a.data),a.port) as s:
         url=f'http://{s.host}/#{s.desk.secret}'
-        print('Zyabick Studio · '+url,flush=True)
+        print('ShiroCut · '+url,flush=True)
         print('Оставь окно открытым, пока работаешь.',flush=True)
         if not a.no_browser:webbrowser.open(url)
         try:s.serve_forever()

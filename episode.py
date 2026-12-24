@@ -5,6 +5,7 @@ from dataclasses import asdict,dataclass
 from datetime import datetime
 import errno, json, math, os, queue, re, shutil, statistics, subprocess, sys, threading, unicodedata
 from pathlib import Path
+import asr
 import autocut
 import studio
 import styles
@@ -122,18 +123,18 @@ def write_json(path,obj):
     t.write_text(json.dumps(obj,ensure_ascii=False,indent=2),encoding='utf-8')
     os.replace(t,path)
 
-def captions(folder,cues,style,accent):
-    """Write Short.srt and Short.ass, with the user's own font beside them if there is one."""
+def captions(folder,cues,style,accent,font=''):
+    """Write Short.srt and Short.ass, with the chosen font beside them."""
     if not style.karaoke:return studio.caption_files(folder,studio.chunk(cues))
-    own=studio.own_font()
-    if own:
+    chosen=studio.pick_font(font)
+    if chosen:
         (folder/'fonts').mkdir()
-        shutil.copyfile(own[0],folder/'fonts'/own[0].name)
-    studio.karaoke_files(folder,cues,1080*style.height//style.width,accent,own and own[1])
+        shutil.copyfile(chosen.path,folder/'fonts'/chosen.path.name)
+    studio.karaoke_files(folder,cues,1080*style.height//style.width,accent,chosen)
 
 def process(source,out,work,entities='',srt=None,lang='',maximum=8,target=None,
             sensitivity='normal',crop=False,mute=False,model='small',width=1080,progress=print,demo=False,edit_style='continuous',
-            look='classic',event='',part=None):
+            look='classic',event='',part=None,speech=None,font=''):
     source,out=Path(source).resolve(),Path(out).resolve()
     if not source.is_file() or not studio.clean(work):
         raise ValueError('Нужны локальный файл и название произведения.')
@@ -149,7 +150,7 @@ def process(source,out,work,entities='',srt=None,lang='',maximum=8,target=None,
     if duration<target:raise ValueError('Исходник короче выбранной длительности.')
     progress('Читаю субтитры исходника…' if srt else 'Распознаю речь один раз для всего исходника…')
     if not srt and audio is None:raise ValueError('У видео нет звука. Выбери SRT исходника.')
-    cues=studio.read_srt(srt) if srt else studio.transcribe(source,model,lang)
+    cues=studio.read_srt(srt) if srt else speech.cues(source,progress) if speech and speech.ready() else studio.transcribe(source,model,lang)
     if style.karaoke:cues=studio.spoken(cues)
     if not cues:raise ValueError('Не нашёл реплик. Для обязательных субтитров добавь свой SRT.')
     progress('Анализирую движение и речевые окна…')
@@ -183,7 +184,7 @@ def process(source,out,work,entities='',srt=None,lang='',maximum=8,target=None,
                 row.update(state='needs_subtitles',reason='У выбранных фрагментов нет совпадающих реплик.')
                 save();continue
             stage='подготовить субтитры и описание'
-            captions(folder,timed,style,titles.find(work)['accent'])
+            captions(folder,timed,style,titles.find(work)['accent'],font)
             if style.karaoke:
                 # Whole lines make better titles than lines cut by the edge of the clip.
                 whole=[c for c in cues if any(a-.05<=c.start and c.end<=b+.05 for a,b in pairs)]
