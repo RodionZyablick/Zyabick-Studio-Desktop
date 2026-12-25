@@ -224,8 +224,11 @@ class Desk:
         if not 1<=maximum<=20 or not styles.MIN_SECONDS<=secs<=styles.MAX_SECONDS:raise ValueError(f'Максимум 1–20, длина {styles.MIN_SECONDS}–{styles.MAX_SECONDS} секунд.')
         if part is not None and not 1<=part<=999:raise ValueError('Номер части должен быть от 1 до 999.')
         if '<' in event or '>' in event:raise ValueError('Убери знаки < и > из общего заголовка.')
-        style=b.get('edit_style','continuous')
+        style=b.get('edit_style','montage')
         if style not in ('continuous','montage'):raise ValueError('Неизвестный режим монтажа.')
+        try:takes=int(b.get('takes') or 0)
+        except (ValueError,TypeError):raise ValueError('Неверное число фрагментов.')
+        if takes and takes not in autocut.TAKES:raise ValueError('В ролике может быть от 2 до 4 фрагментов.')
         mute=b.get('mute') is True;crop=b.get('crop') is True
         if mute and srt is None:raise ValueError('Если отключён источник звука, приложи SRT.')
         dep=self.dep()
@@ -237,7 +240,7 @@ class Desk:
                 raise ValueError('SRT рядом с видео недоступен. Выбери другой файл субтитров.')
             found=self.look_around(work,report)
             count=episode.process(src[0],dest,work,entities,srt[0] if srt else None,lang,maximum,secs,mode,crop,mute,progress=report,edit_style=style,look=look,event=event,part=part,speech=self.speech,font=self.settings['font'],
-                trends=found,opening=self.settings['opening'],top=self.settings['headline'],write=self.author(found))
+                trends=found,opening=self.settings['opening'],top=self.settings['headline'],write=self.author(found),takes=takes)
             data=read_json(dest/'queue.json')
             data['source']=src[1]
             data['subtitle_source']=subtitle_source

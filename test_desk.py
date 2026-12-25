@@ -105,7 +105,7 @@ class DeskTests(unittest.TestCase):
     def test_job_cleanup_and_queue(self):
         src=self.import_('test.mp4',b'video')
         sub=self.import_('test.srt',b'srt')
-        def fake(src,dest,work,*args,progress,edit_style,look,event,part,speech,font,trends,opening,top,write):
+        def fake(src,dest,work,*args,progress,edit_style,look,event,part,speech,font,trends,opening,top,write,takes):
             self.assertEqual((look,event,part),('classic','',None))
             dest.mkdir()
             (dest/'queue.json').write_text(json.dumps({'privacy':'local_only','source':'internal','results':[]}))
@@ -125,15 +125,15 @@ class DeskTests(unittest.TestCase):
             dest.mkdir()
             episode.write_json(dest/'queue.json',{'results':[]})
             return 0
-        good={'title':'Demo','rights':True,'look':'zyablick','event':'Юта против Рю','part':'3','seconds':''}
+        good={'title':'Demo','rights':True,'look':'zyablick','event':'Юта против Рю','part':'3','seconds':'','takes':'3'}
         with patch('episode.process',fake),patch.object(self.d,'dep',return_value={'ffmpeg':True,'ffprobe':True,'asr':False}):
-            for wrong in ({'look':'other'},{'part':'0'},{'part':'x'},{'seconds':'29'},{'event':'<b>'}):
+            for wrong in ({'look':'other'},{'part':'0'},{'part':'x'},{'seconds':'29'},{'takes':'5'},{'takes':'x'},{'event':'<b>'}):
                 files={'video':self.import_('a.mp4',b'video'),'srt':self.import_('a.srt',b'srt')}
                 self.assertEqual(self.req('/api/process',{**good,**files,**wrong})[0],400,wrong)
             code,_,body=self.req('/api/process',{**good,**files})
             self.assertEqual(code,200,body)
             self.assertEqual(self.wait(json.loads(body)['job'])['state'],'done')
-        self.assertEqual([seen[k] for k in ('look','event','part','seconds')],['zyablick','Юта против Рю',3,32])
+        self.assertEqual([seen[k] for k in ('look','event','part','seconds','edit_style','takes')],['zyablick','Юта против Рю',3,32,'montage',3])
 
     def test_native_source_can_retry_after_subtitle_error(self):
         source=self.root/'untouched.mp4'
@@ -210,15 +210,18 @@ class MediaEndToEnd(unittest.TestCase):
         source=Path(os.environ['ZYABICK_TEST_FIXTURE'])
         out=self.root/'montage'
         count=episode.process(source/'source.mp4',out,'Демо',srt=source/'source.srt',
-                              target=40,maximum=1,width=720,edit_style='montage',progress=lambda _:None)
+                              maximum=1,width=720,takes=3,look='classic',progress=lambda _:None)
         self.assertEqual(count,1)
         queue=json.loads((out/'queue.json').read_text())
         self.assertEqual(queue['edit_style'],'montage')
         spans=queue['results'][0]['source_spans']
         self.assertEqual(len(spans),3)
-        self.assertTrue(all(a[1]<=b[0] for a,b in zip(spans,spans[1:])))
-        self.assertAlmostEqual(sum(end-start for start,end in spans),40,places=2)
-        self.assertAlmostEqual(episode.media_check(out/CLIP,40,720),40,delta=.15)
+        self.assertTrue(all(b[0]-a[1]>=3-1e-3 for a,b in zip(spans,spans[1:])))
+        self.assertTrue(all(9.99<=b-a<=14.01 for a,b in spans))
+        total=sum(b-a for a,b in spans)
+        self.assertAlmostEqual(episode.media_check(out/CLIP,total,720),total,delta=.15)
+        cuts=[t for span in spans for t in span]
+        self.assertFalse([t for t in cuts for c in studio.read_srt(source/'source.srt') if c.start+.05<t<c.end-.05])
 
     @unittest.skipUnless(os.getenv('ZYABICK_TEST_FIXTURE'),'Set ZYABICK_TEST_FIXTURE to a local fixture folder')
     def test_actual_media_through_http(self):
@@ -241,7 +244,7 @@ class MediaEndToEnd(unittest.TestCase):
         bridge._window=SimpleNamespace(create_file_dialog=lambda **_: (str(source_copy),))
         picked=bridge.pick_video(self.d.secret)
         self.assertEqual(picked['sidecar'],adjacent.name)
-        code,_,b=self.req('/api/process',{'video':picked['id'],'sidecar':True,'title':'Тест','rights':True,'limit':1,'seconds':40})
+        code,_,b=self.req('/api/process',{'video':picked['id'],'sidecar':True,'title':'Тест','rights':True,'limit':1,'seconds':40,'edit_style':'continuous'})
         self.assertEqual(code,200,b)
         job=self.wait(json.loads(b)['job'])
         self.assertEqual(job['state'],'done',job)

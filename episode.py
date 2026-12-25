@@ -23,10 +23,10 @@ def quantile(x,q):
     a=sorted(x)
     return a[int((len(a)-1)*q)] if a else 0.
 
-def find_scenes(duration,moves,cues,target=44,maximum=8,sensitivity='normal'):
+def find_scenes(duration,moves,cues,target=44,maximum=8,sensitivity='normal',width=60.):
     """Deterministic, non-overlapping windows; maximum is not a quota."""
     n=len(moves)
-    width=min(60.,math.floor(duration*30)/30)
+    width=min(width,math.floor(duration*30)/30)
     if width < target or not 1<=maximum<=20:
         return []
     fps=autocut.FPS
@@ -125,13 +125,16 @@ def write_json(path,obj):
 
 def teaser(segments,cues):
     """Open with the strongest later line, then play the scene from its start."""
-    [(start,length)]=segments
-    later=[c for c in cues if start+length*.4<=c.start and c.end<=start+length-1 and c.end-c.start>=.5 and titles.strength(c.words)>=2]
+    start,length=segments[0]
+    if len(segments)>1:
+        # Takes stay whole: the opening is added in front of them, from a later take.
+        later=[c for c in cues if any(a<=c.start and c.end<=a+n for a,n in segments[1:]) and c.end-c.start>=.5 and titles.strength(c.words)>=2]
+    else:later=[c for c in cues if start+length*.4<=c.start and c.end<=start+length-1 and c.end-c.start>=.5 and titles.strength(c.words)>=2]
     if not later:return segments
     best=max(later,key=lambda c:titles.strength(c.words))
     first=math.floor(max(start,best.start-.12)*30)/30
     piece=round(min(2.6,max(1.2,best.end-first+.15))*30)/30
-    return [(first,piece),(start,length-piece)]
+    return [(first,piece),*segments] if len(segments)>1 else [(first,piece),(start,length-piece)]
 
 def captions(folder,cues,style,accent,font='',top=''):
     """Write Short.srt and Short.ass, with the chosen font beside them."""
@@ -143,8 +146,9 @@ def captions(folder,cues,style,accent,font='',top=''):
     studio.karaoke_files(folder,cues,1080*style.height//style.width,accent,chosen,top)
 
 def process(source,out,work,entities='',srt=None,lang='',maximum=8,target=None,
-            sensitivity='normal',crop=False,mute=False,model='small',width=1080,progress=print,demo=False,edit_style='continuous',
-            look='classic',event='',part=None,speech=None,font='',trends=None,opening='line',top=True,write=None):
+            sensitivity='normal',crop=False,mute=False,model='small',width=1080,progress=print,demo=False,edit_style='montage',
+            look='classic',event='',part=None,speech=None,font='',trends=None,opening='line',top=True,write=None,takes=0):
+    """takes: number of takes in a montage, 0 decides by the scene. A montage ignores target."""
     source,out=Path(source).resolve(),Path(out).resolve()
     if not source.is_file() or not studio.clean(work):
         raise ValueError('Нужны локальный файл и название произведения.')
@@ -155,9 +159,12 @@ def process(source,out,work,entities='',srt=None,lang='',maximum=8,target=None,
         raise ValueError(f'Длительность {styles.MIN_SECONDS}–{styles.MAX_SECONDS} с, максимум от 1 до 20 роликов.')
     if edit_style not in ('continuous','montage'):
         raise ValueError('Неизвестный режим монтажа.')
+    montage=edit_style=='montage'
+    if takes and takes not in autocut.TAKES:raise ValueError('В ролике может быть от 2 до 4 фрагментов.')
     if mute and not srt:raise ValueError('Для отключённого звука понадобится SRT исходника.')
     duration,vid,audio=autocut.probe(source,autocut.binary('ffprobe'))
-    if duration<target:raise ValueError('Исходник короче выбранной длительности.')
+    if montage and duration<autocut.SHORTEST:raise ValueError(f'Для монтажа из фрагментов нужно видео от {autocut.SHORTEST:.0f} секунд.')
+    if not montage and duration<target:raise ValueError('Исходник короче выбранной длительности.')
     progress('Читаю субтитры исходника…' if srt else 'Распознаю речь один раз для всего исходника…')
     if not srt and audio is None:raise ValueError('У видео нет звука. Выбери SRT исходника.')
     cues=studio.read_srt(srt) if srt else speech.cues(source,progress) if speech and speech.ready() else studio.transcribe(source,model,lang)
@@ -168,7 +175,8 @@ def process(source,out,work,entities='',srt=None,lang='',maximum=8,target=None,
         motion=autocut.scan(autocut.binary('ffmpeg'),source,vid,0,duration)
     except autocut.MediaCommandError as exc:
         raise ValueError('Видео открылось, но не удалось прочитать кадры. Попробуй другую копию исходника.') from exc
-    windows=find_scenes(duration,motion,cues,target,maximum,sensitivity)
+    # A montage needs room for what is skipped between the takes.
+    windows=find_scenes(duration,motion,cues,autocut.SHORTEST,maximum,sensitivity,{2:50.,3:70.,4:90.}.get(takes,75.)) if montage else find_scenes(duration,motion,cues,target,maximum,sensitivity)
     out.mkdir(parents=True,exist_ok=False)
     manifest={'source':source.name,'title':work,'privacy':'demo_only' if demo else 'local_only','results':[],'source_seconds':duration,'edit_style':edit_style,'look':look}
     used=set()
@@ -182,10 +190,14 @@ def process(source,out,work,entities='',srt=None,lang='',maximum=8,target=None,
         stage='нарезать исходник'
         try:
             cutspeech=[(c.start,c.end) for c in cues if c.start<w.end and c.end>w.start]
-            segments=autocut.continuous_plan(duration,target,w.start,w.end,motion,cutspeech,
-                [(c.start,titles.strength(c.words)) for c in cues if w.start<=c.start<w.end] if style.karaoke else ()) if edit_style=='continuous' else None
-            if segments and style.karaoke and opening=='teaser':segments=teaser(segments,cues)
-            autocut.cut(source,folder,target,w.start,'crop' if crop or style.crop else 'fit',not mute,width,progress,
+            if montage:
+                changes=autocut.shots(autocut.binary('ffmpeg'),source,vid,w.start,w.end-w.start)
+                segments=autocut.montage_plan(duration,w.start,w.end,motion,[(c.start,c.end,c.words) for c in cues],changes,takes,titles.strength)
+            else:segments=autocut.continuous_plan(duration,target,w.start,w.end,motion,cutspeech,
+                [(c.start,titles.strength(c.words)) for c in cues if w.start<=c.start<w.end] if style.karaoke else ())
+            if style.karaoke and opening=='teaser':segments=teaser(segments,cues)
+            length=sum(n for _,n in segments)
+            autocut.cut(source,folder,length,w.start,'crop' if crop or style.crop else 'fit',not mute,width,progress,
                         speech=cutspeech,segments=segments,height=height,fps=style.fps,draft=style.karaoke)
             import csv
             with (folder/'montage.csv').open(encoding='utf-8-sig') as f:
@@ -217,7 +229,7 @@ def process(source,out,work,entities='',srt=None,lang='',maximum=8,target=None,
             stage='сохранить MP4 с субтитрами'
             burn(folder,width)
             stage='проверить финальный MP4'
-            seconds=media_check(folder,target,width,'Short_Pending.mp4',height)
+            seconds=media_check(folder,length,width,'Short_Pending.mp4',height)
             (folder/'Short_Pending.mp4').replace(folder/'Short_Final.mp4')
             if style.karaoke:
                 # Large working files would only fill a phone.
@@ -280,7 +292,7 @@ def gui():
             data['maximum']=int(data['maximum']);data['target']=int(data['target'])
         except ValueError:return messagebox.showwarning('Поля','Максимум и длительность должны быть целыми числами.')
         data['out']=Path(data['out']).expanduser()/datetime.now().strftime('Episode_%Y%m%d_%H%M%S_%f')
-        data.update(crop=crop.get(),mute=mute.get(),progress=lambda m:events.put(('progress',m)))
+        data.update(edit_style='continuous',crop=crop.get(),mute=mute.get(),progress=lambda m:events.put(('progress',m)))
         go.config(state='disabled');show.config(state='disabled')
         def job():
             try:events.put(('done',(data['out'],process(**data))))
@@ -312,7 +324,8 @@ def main():
     p.add_argument('--look',choices=tuple(styles.STYLES),default='zyablick')
     p.add_argument('--event',default='');p.add_argument('--part',type=int)
     p.add_argument('--sensitivity',choices=('strict','normal','broad'),default='normal')
-    p.add_argument('--edit-style',choices=('continuous','montage'),default='continuous')
+    p.add_argument('--edit-style',choices=('continuous','montage'),default='montage')
+    p.add_argument('--takes',type=int,choices=(0,*autocut.TAKES),default=0)
     p.add_argument('--crop',action='store_true');p.add_argument('--mute',action='store_true')
     p.add_argument('--rights-confirmed',action='store_true');p.add_argument('--model',default='small')
     p.add_argument('--resolution',dest='width',type=int,choices=(720,1080),default=1080)

@@ -39,7 +39,7 @@ class RecoveryTests(unittest.TestCase):
                     raise OSError(errno.ENOSPC,'No space left')
             out=root/'output'
             with patch('autocut.binary',return_value='unused'),patch('autocut.probe',return_value=(100,0,1)),patch('autocut.scan',return_value=[]),patch('episode.find_scenes',return_value=[episode.Window(0,40,1,0,0),episode.Window(50,90,1,0,0)]),patch('autocut.cut',fake_cut),patch('episode.burn',fake_burn),patch('episode.media_check',return_value=40):
-                self.assertEqual(episode.process(source,out,'Demo',srt=srt,target=40,progress=lambda _:None),1)
+                self.assertEqual(episode.process(source,out,'Demo',srt=srt,target=40,edit_style='continuous',progress=lambda _:None),1)
             manifest=json.loads((out/'queue.json').read_text())
             self.assertIn('Недостаточно места',manifest['results'][0]['reason'])
             self.assertEqual(manifest['results'][1]['state'],'ready_for_review')

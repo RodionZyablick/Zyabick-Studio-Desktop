@@ -72,7 +72,7 @@ class Export(unittest.TestCase):
         demo=Path(os.environ['ZYABICK_TEST_FIXTURE'])
         with tempfile.TemporaryDirectory() as d:
             out=Path(d)/'out'
-            self.assertEqual(episode.process(demo/'source.mp4',out,'Дандадан',srt=demo/'source.srt',maximum=1,look='zyablick',part=4,width=720,progress=lambda _:None),1)
+            self.assertEqual(episode.process(demo/'source.mp4',out,'Дандадан',srt=demo/'source.srt',maximum=1,look='zyablick',edit_style='continuous',part=4,width=720,progress=lambda _:None),1)
             clip=out/'Short_01'
             self.assertAlmostEqual(episode.media_check(clip,32,720,height=720),32,delta=.1)
             rate=subprocess.check_output([autocut.binary('ffprobe'),'-v','error','-select_streams','v','-show_entries','stream=avg_frame_rate','-of','csv=p=0',str(clip/'Short_Final.mp4')])

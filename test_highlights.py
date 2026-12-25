@@ -1,5 +1,7 @@
 import unittest
-from autocut import continuous_plan
+import autocut,episode,titles
+from studio import Cue
+from autocut import continuous_plan,montage_plan
 
 class ContinuousHighlights(unittest.TestCase):
     def test_keeps_take_whole_and_boundary_outside_dialogue(self):
@@ -24,3 +26,35 @@ class ContinuousHighlights(unittest.TestCase):
     def test_never_outputs_out_of_bounds_when_source_is_short(self):
         with self.assertRaises(ValueError):
             continuous_plan(39.8,40,0,39.8,[],[])
+
+class Montage(unittest.TestCase):
+    # Three-second lines with half-second pauses, as in a lively dialogue.
+    lines=[(t,t+3,'Это целая фраза.') for t in [x*3.5+1 for x in range(20)]]
+    def check(self,spans,lines=()):
+        self.assertTrue(all(10-1e-6<=n<=14+1e-6 for _,n in spans),spans)
+        self.assertTrue(all(3-1e-6<=b[0]-a[0]-a[1]<=20 for a,b in zip(spans,spans[1:])),spans)
+        for t in [t for a,n in spans for t in (a,a+n)]:
+            self.assertFalse(any(a+.05<t<b-.05 for a,b,_ in lines),(t,spans))
+    def test_two_to_four_takes_between_phrases(self):
+        self.check(montage_plan(80,0,75,[5]*160,self.lines),self.lines)
+        for n in (2,3,4):
+            spans=montage_plan(80,0,75,[5]*160,self.lines,takes=n)
+            self.check(spans,self.lines);self.assertEqual(len(spans),n)
+    def test_short_scene_gets_fewer_takes(self):
+        self.assertEqual(len(montage_plan(30,0,30,[5]*60,[],takes=4)),2)
+        self.assertEqual(len(montage_plan(23,0,23,[5]*46,[])),2)
+        with self.assertRaises(ValueError):montage_plan(20,0,20,[5]*40,[])
+    def test_skips_the_dull_part(self):
+        spans=montage_plan(60,0,60,[15]*26+[0]*24+[15]*70,[],takes=2)
+        self.assertFalse(any(a<24 and a+n>14 for a,n in spans),spans)
+    def test_joins_at_shot_changes(self):
+        changes=[2.2,15.4,19.3,32.6]
+        spans=montage_plan(36,0,36,[5]*72,[],changes,takes=2)
+        self.assertTrue(all(min(abs(t-c) for c in changes)<.05 for a,n in spans for t in (a,a+n)),spans)
+    def test_does_not_split_a_sentence_between_lines(self):
+        lines=[(1,7,'Я давно хотел'),(7.1,13,'сказать тебе.'),(13.1,19,'Но ты не'),(19.1,26,'слушал меня.'),(30,41,'Теперь уже поздно.')]
+        spans=montage_plan(45,0,45,[5]*90,lines,takes=2);self.check(spans,lines)
+        self.assertFalse(any(7<=t<=7.1 for a,n in spans for t in (a,a+n)),spans)
+    def test_teaser_keeps_takes_whole(self):
+        spans=[(0.,13.),(20.,13.)]
+        self.assertEqual(episode.teaser(spans,[Cue(24,26,'Кто ты такой?!')])[1:],spans)

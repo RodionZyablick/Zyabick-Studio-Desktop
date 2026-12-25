@@ -42,6 +42,8 @@ const assert=require('node:assert/strict');
   await page.locator('#make [name=title]').fill('Проверка монтажа');
   await page.locator('#look').selectOption('classic');
   await page.locator('#make [name=limit]').fill('1');
+  assert.equal(await page.locator('#make [name=seconds]').isVisible(),false);
+  await page.locator('#edit-style').selectOption('continuous');
   await page.locator('#make [name=seconds]').fill('40');
   await make.click();
   await page.getByRole('alert').filter({hasText:'SRT не в UTF-8'}).waitFor();

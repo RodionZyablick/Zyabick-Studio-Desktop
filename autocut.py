@@ -182,6 +182,140 @@ def continuous_plan(duration, target, start, end, movement, speech, lead=()):
     return [(max(starts,key=rank)/30,float(target))]
 
 
+def shots(ff, source, vid, start, length):
+    """Times when the picture changes to another shot. Without them the plan still works from speech."""
+    try:
+        raw = run([ff, '-v', 'error', '-nostdin', '-ss', f'{start:.3f}', '-i', str(source), '-t', f'{length:.3f}',
+                   '-map', f'0:{vid}', '-an', '-vf', 'scale=160:90,scdet=t=9,metadata=mode=print:key=lavfi.scd.time:file=-',
+                   '-f', 'null', '-'])
+    except MediaCommandError:
+        return []
+    return [start + float(x) for x in re.findall(rb'lavfi\.scd\.time=([\d.]+)', raw)]
+
+
+# The channel's manual editing: two to four takes of up to 14 seconds, at least 3 seconds skipped between them.
+TAKE_MIN, TAKE_MAX, TAKE_BEST = 10.0, 14.0, 13.0
+SKIP_MIN, SKIP_MAX = 3.0, 20.0
+TAKES = (2, 3, 4)
+SHORTEST = 2 * TAKE_MIN + SKIP_MIN
+
+
+def montage_plan(duration, start, end, movement, lines, changes=(), takes=0, strength=None):
+    """Choose takes of one scene so that every join falls between phrases.
+
+    lines: [(start, end, text)]; changes: shot changes; takes: 2-4, 0 decides by the scene.
+    A scene too short for the requested number gets fewer takes."""
+    first, last = math.ceil(max(0, start) * 30 - 1e-6), math.floor(min(duration, end) * 30 + 1e-6)
+    lines = sorted(x for x in lines if x[0] < end + 3 and x[1] > start - 3)
+    changes = sorted(x for x in changes if start <= x <= end)
+    prefix = [0.0]
+    for value in movement:
+        prefix.append(prefix[-1] + value)
+
+    def moved(a, b):
+        i, j = (min(len(movement), max(0, round(t * FPS))) for t in (a, b))
+        return (prefix[j] - prefix[i]) / max(1, j - i)
+
+    usual = moved(first / 30, last / 30) + 1
+    merged = []
+    for a, b, _ in lines:
+        if merged and a <= merged[-1][1]:
+            merged[-1][1] = max(b, merged[-1][1])
+        else:
+            merged.append([a, b])
+
+    def broken(t):
+        """How badly a join at this moment tears the speech."""
+        if any(a + .05 < t < b - .05 for a, b, _ in lines):
+            return 6.0
+        before = max((x for x in lines if x[1] <= t + .05), key=lambda x: x[1], default=None)
+        after = next((x for x in lines if x[0] >= t - .05), None)
+        if before and after and after[0] - before[1] < .6 and not re.search(r'[.!?…]["»”)]*\s*$', before[2]):
+            return 2.5
+        return 0.0
+
+    def enter(frame):
+        t = frame / 30
+        cost = broken(t)
+        if any(-.01 <= t - x <= .04 for x in changes):
+            cost -= .6
+        elif any(.01 < x - t < .4 for x in changes):
+            cost += 1  # A flash of the previous shot.
+        return cost
+
+    def leave(frame):
+        t = frame / 30
+        cost = broken(t)
+        if any(-.01 <= x - t <= .04 for x in changes):
+            cost -= .6
+        elif any(.01 < t - x < .4 for x in changes):
+            cost += 1
+        return cost
+
+    def unanswered(frame):
+        """A question right before a skip loses its answer; at the very end it is a good cliffhanger."""
+        t = frame / 30
+        before = max((x for x in lines if x[1] <= t + .05), key=lambda x: x[1], default=None)
+        return 1.0 if before and '?' in before[2][-3:] and any(0 <= x[0] - before[1] < 2.5 for x in lines) else 0.0
+
+    def opening(frame):
+        t = frame / 30
+        return max((.6 * (1 + max(0, min(3, round(strength(w) if strength else 0)))) for a, _, w in lines if -.05 <= a - t <= .7), default=0)
+
+    grid = set(range(first, last + 1, 30)) | {last}
+    begins, ends = set(grid), set(grid)
+    for a, b, _ in lines:
+        quiet = max((y for _, y, _ in lines if y <= a + .05), default=0)
+        begins.add(math.ceil(max(a - .15, min(quiet, a)) * 30 - 1e-6))
+        loud = min((x for x, _, _ in lines if x >= b - .05), default=duration)
+        ends.add(math.floor(min(b + .25, max(loud, b)) * 30 + 1e-6))
+    begins |= {math.ceil(x * 30 - 1e-3) for x in changes}
+    ends |= {math.floor(x * 30 + 1e-3) for x in changes}
+    begins, ends = ({f for f in group if first <= f <= last} for group in (begins, ends))
+
+    costs = {f: leave(f) for f in ends}
+    options = []
+    for a in sorted(begins):
+        cost = enter(a)
+        for b in ends:
+            length = (b - a) / 30
+            if not TAKE_MIN - 1e-6 <= length <= TAKE_MAX + 1e-6:
+                continue
+            spoken = sum(max(0., min(b / 30, y) - max(a / 30, x)) for x, y in merged) / length
+            options.append((a, b, 2 * min(2, moved(a / 30, b / 30) / usual) + 4 * min(.65, spoken)
+                            - .6 * max(0, abs(length - TAKE_BEST) - 1) - cost - costs[b]))
+    # The best chain of n takes for every possible end of the last one.
+    chain = {}
+    for a, b, value in options:
+        value += opening(a)
+        if b not in chain or value > chain[b][0]:
+            chain[b] = (value, [(a, b)])
+    found = {}
+    questions = {f: unanswered(f) for f in ends}
+    for n in TAKES:
+        links = {}
+        for a in {x[0] for x in options}:
+            near = [(value - questions[b] - .12 * max(0, (a - b) / 30 - 8), b) for b, (value, _) in chain.items()
+                    if SKIP_MIN - 1e-6 <= (a - b) / 30 <= SKIP_MAX]
+            if near:
+                links[a] = max(near)
+        longer = {}
+        for a, b, value in options:
+            if a in links:
+                total = links[a][0] + value
+                if b not in longer or total > longer[b][0]:
+                    longer[b] = (total, chain[links[a][1]][1] + [(a, b)])
+        chain = longer
+        if not chain:
+            break
+        value, spans = max(chain.values(), key=lambda x: (x[0], -x[1][0][0]))
+        found[n] = (value / n + {3: .5, 4: .2}.get(n, 0), spans)
+    if not found:
+        raise ValueError('Не хватает видео хотя бы на два фрагмента.')
+    count = min(takes, max(found)) if takes else max(found, key=lambda n: found[n][0])
+    return [(a / 30, (b - a) / 30) for a, b in found[count][1]]
+
+
 def cut(source, output, target=44, start=None, mode='fit', keep_audio=True, width=1080, inform=print, speech=(), segments=None, height=None, fps=30, draft=False):
     # draft: the result is encoded once more with captions, so make it quick and nearly lossless.
     quality = ['-preset', 'ultrafast', '-crf', '12'] if draft else ['-preset', 'fast', '-crf', '20']
@@ -190,7 +324,7 @@ def cut(source, output, target=44, start=None, mode='fit', keep_audio=True, widt
     if not source.is_file():
         raise ValueError('Выбери локальный видеофайл.')
     duration, vid, audio = probe(source, fp)
-    if not MIN_SECONDS <= target <= MAX_SECONDS:
+    if segments is None and not MIN_SECONDS <= target <= MAX_SECONDS:
         raise ValueError(f'Длительность должна быть от {MIN_SECONDS} до {MAX_SECONDS} секунд.')
     if duration + 1e-6 < target or (segments is None and start is not None and start + target > duration + 1e-6):
         raise ValueError('Недостаточно видео для выбранной длины.')
@@ -209,6 +343,8 @@ def cut(source, output, target=44, start=None, mode='fit', keep_audio=True, widt
         vf = f'scale={width}:{h}:force_original_aspect_ratio=increase:force_divisible_by=2,crop={width}:{h}'
     else:
         vf = f'scale={width}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad={width}:{h}:(ow-iw)/2:(oh-ih)/2'
+    # Joins without clicks: every take fades in and out for a few hundredths of a second.
+    soft = lambda length: f',afade=t=in:d=0.04,afade=t=out:st={length-.04:.6f}:d=0.04' if len(segments) > 1 else ''
     names = []
     for n, (t, length) in enumerate(segments, 1):
         inform(f'Вырезаю фрагмент {n}/{len(segments)} с {t:.2f} с…')
@@ -220,7 +356,7 @@ def cut(source, output, target=44, start=None, mode='fit', keep_audio=True, widt
                 '-t', f'{length:.6f}', '-map_metadata', '-1', '-map_chapters', '-1',
                 '-vf', vf + f',setsar=1,fps={fps},tpad=stop_mode=clone:stop_duration=0.1',
                 '-c:v', 'libx264', '-threads', '4', *quality, '-pix_fmt', 'yuv420p',
-                '-af', 'aresample=async=1:first_pts=0,apad', '-c:a', 'aac', '-ar', '48000', '-ac', '2',
+                '-af', 'aresample=async=1:first_pts=0,apad' + soft(length), '-c:a', 'aac', '-ar', '48000', '-ac', '2',
                 '-b:a', '160k', '-movflags', '+faststart', name]
         run(cmd, output)
         names.append(name)

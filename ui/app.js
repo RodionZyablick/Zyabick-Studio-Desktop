@@ -182,7 +182,13 @@ $("#add-srt").onclick=()=>android?stage.onclick():srtInput.click();
 srtInput.onchange=source;sidecar.onchange=source;make.elements.title.oninput=source;
 stage.ondragover=e=>e.preventDefault();
 stage.ondrop=e=>{e.preventDefault();if(busy)return;const f=[...e.dataTransfer.files],v=f.find(x=>!/\.srt$/i.test(x.name)),s=f.find(x=>/\.srt$/i.test(x.name));if(v)picked(v,false);if(s){const d=new DataTransfer();d.items.add(s);srtInput.files=d.files;source();}};
-$("#look").onchange=e=>{const square=e.target.value==="zyablick";make.elements.seconds.value=square?32:44;$("#crop-row").hidden=square;$("#stage-top").textContent=square?"1:1 · 60 к/с · 32 с":"9:16 · 30 к/с · 44 с";};
+function shape(){
+ const square=$("#look").value==="zyablick",whole=$("#edit-style").value==="continuous",seconds=make.elements.seconds;
+ $("#crop-row").hidden=square;$("#takes-row").hidden=whole;$("#seconds-row").hidden=!whole;seconds.disabled=!whole;
+ $("#stage-top").textContent=(square?"1:1 · 60 к/с · ":"9:16 · 30 к/с · ")+(whole?seconds.value+" с":"фрагменты по 13 с");
+}
+$("#look").onchange=e=>{make.elements.seconds.value=e.target.value==="zyablick"?32:44;shape();};
+$("#edit-style").onchange=make.elements.seconds.oninput=shape;
 make.onsubmit=wrap(async()=>{
  unsaved();view("create");
  if(!subtitles()&&!app.dependencies.asr){
