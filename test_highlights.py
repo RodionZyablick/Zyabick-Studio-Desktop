@@ -31,7 +31,7 @@ class Montage(unittest.TestCase):
     # Three-second lines with half-second pauses, as in a lively dialogue.
     lines=[(t,t+3,'Это целая фраза.') for t in [x*3.5+1 for x in range(20)]]
     def check(self,spans,lines=()):
-        self.assertTrue(all(10-1e-6<=n<=14+1e-6 for _,n in spans),spans)
+        self.assertTrue(all(7-1e-6<=n<=14+1e-6 for _,n in spans),spans)
         self.assertTrue(all(3-1e-6<=b[0]-a[0]-a[1]<=20 for a,b in zip(spans,spans[1:])),spans)
         for t in [t for a,n in spans for t in (a,a+n)]:
             self.assertFalse(any(a+.05<t<b-.05 for a,b,_ in lines),(t,spans))
@@ -40,10 +40,11 @@ class Montage(unittest.TestCase):
         for n in (2,3,4):
             spans=montage_plan(80,0,75,[5]*160,self.lines,takes=n)
             self.check(spans,self.lines);self.assertEqual(len(spans),n)
+            self.assertAlmostEqual(sum(x for _,x in spans),32 if n>2 else 26,delta=2.1)
     def test_short_scene_gets_fewer_takes(self):
-        self.assertEqual(len(montage_plan(30,0,30,[5]*60,[],takes=4)),2)
+        self.assertEqual(len(montage_plan(30,0,30,[5]*60,[],takes=4)),3)
         self.assertEqual(len(montage_plan(23,0,23,[5]*46,[])),2)
-        with self.assertRaises(ValueError):montage_plan(20,0,20,[5]*40,[])
+        with self.assertRaises(ValueError):montage_plan(16,0,16,[5]*32,[])
     def test_wide_skips(self):
         spans=montage_plan(110,0,105,[5]*220,self.lines+[(t,t+3,'Ещё фраза.') for t in range(72,104,4)],takes=3,skip='wide')
         self.assertEqual(len(spans),3)

@@ -217,7 +217,7 @@ class MediaEndToEnd(unittest.TestCase):
         spans=queue['results'][0]['source_spans']
         self.assertEqual(len(spans),3)
         self.assertTrue(all(b[0]-a[1]>=3-1e-3 for a,b in zip(spans,spans[1:])))
-        self.assertTrue(all(9.99<=b-a<=14.01 for a,b in spans))
+        self.assertTrue(all(6.99<=b-a<=14.01 for a,b in spans))
         total=sum(b-a for a,b in spans)
         self.assertAlmostEqual(episode.media_check(out/CLIP,total,720),total,delta=.15)
         cuts=[t for span in spans for t in span]
@@ -245,6 +245,19 @@ class MediaEndToEnd(unittest.TestCase):
         when='2030-01-01T10:00:00Z';(self.root/name/CLIP/'publish-receipt.json').write_text(json.dumps({'publish_at':when}))
         self.assertEqual(self.req('/api/delete',clip)[0],200)
         self.assertFalse((self.root/name).exists());self.assertFalse(list(self.d.sources.iterdir()));self.assertEqual(self.d.taken(),[when])
+    @unittest.skipUnless(os.getenv('ZYABICK_TEST_FIXTURE'),'Set ZYABICK_TEST_FIXTURE to a local fixture folder')
+    def test_no_freeze_after_a_seek(self):
+        # In a .ts file with rare key frames the picture used to stand still while the sound went on.
+        ff=autocut.binary('ffmpeg');source=self.root/'a.ts';folder=self.root/'cut';folder.mkdir()
+        autocut.run([ff,'-v','error','-f','lavfi','-i',"color=black:s=320x180:r=24:d=40,drawbox=c=white:t=fill:enable='gte(t,20)'",'-f','lavfi','-i',"aevalsrc='if(gte(t,20),.5*sin(2764*t),0)':d=40",
+            '-c:v','libx264','-preset','ultrafast','-g','200','-sc_threshold','0','-c:a','aac',str(source)])
+        (folder/'Short.ass').write_text('[Script Info]\nScriptType: v4.00+\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize\nStyle: Default,Arial,40\n[Events]\nFormat: Layer, Start, End, Style, Text\n')
+        autocut.render(source,folder,[(18.5,7),(30,7)],0,1,180,180,60,True,'o.mp4')
+        gray=autocut.run([ff,'-v','error','-i',str(folder/'o.mp4'),'-vf','scale=1:1:flags=area,format=gray','-f','rawvideo','-'])
+        pcm=array.array('h',autocut.run([ff,'-v','error','-i',str(folder/'o.mp4'),'-ac','1','-ar','8000','-f','s16le','-']))
+        self.assertEqual(len(gray),14*60)
+        self.assertAlmostEqual(next(i for i,v in enumerate(gray) if v>127)/60,1.5,delta=.05)
+        self.assertAlmostEqual(next(i for i,v in enumerate(pcm) if abs(v)>3000)/8000,1.5,delta=.05)
     @unittest.skipUnless(os.getenv('ZYABICK_TEST_FIXTURE'),'Set ZYABICK_TEST_FIXTURE to a local fixture folder')
     def test_voice_over_and_back(self):
         with patch.object(self.d.trends,'research',return_value=None):name=self.wait(self.montage(limit=1))['result']['episode']

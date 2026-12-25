@@ -265,17 +265,20 @@ def interest(movement, levels, lines, duration):
 
 def shots(ff, source, vid, start, length):
     """Times when the picture changes to another shot. Without them the plan still works from speech."""
+    early = lead(source, start)
     try:
-        raw = run([ff, '-v', 'error', '-nostdin', '-ss', f'{start:.3f}', '-i', str(source), '-t', f'{length:.3f}',
+        raw = run([ff, '-v', 'error', '-nostdin', '-ss', f'{start - early:.3f}', '-i', str(source), '-t', f'{early + length:.3f}',
                    '-map', f'0:{vid}', '-an', '-vf', 'scale=160:90,scdet=t=9,metadata=mode=print:key=lavfi.scd.time:file=-',
                    '-f', 'null', '-'])
     except MediaCommandError:
         return []
-    return [start + float(x) for x in re.findall(rb'lavfi\.scd\.time=([\d.]+)', raw)]
+    found = (start - early + float(x) for x in re.findall(rb'lavfi\.scd\.time=([\d.]+)', raw))
+    return [t for t in found if t >= start]
 
 
 # The channel's manual editing: two to four takes of up to 14 seconds, at least 3 seconds skipped between them.
-TAKE_MIN, TAKE_MAX, TAKE_BEST = 10.0, 14.0, 13.0
+TAKE_MIN, TAKE_MAX = 7.0, 14.0
+TOTAL = 32.0  # The channel's own Shorts last 31-33 seconds, however many takes they have.
 # Seconds left out between takes: least, most, and from where a longer jump begins to cost.
 SKIPS = {'close': (3.0, 20.0, 8.0), 'wide': (8.0, 35.0, 20.0)}
 TAKES = (2, 3, 4)
@@ -384,33 +387,41 @@ def montage_plan(duration, start, end, movement, lines, changes=(), takes=0, str
             best = max((power(w) for x, y, w in lines if a / 30 <= x + .05 and y <= b / 30 + .05), default=0)
             spoken = sum(max(0., min(b / 30, y) - max(a / 30, x)) for x, y in merged) / length
             options.append((a, b, 2 * min(2, moved(a / 30, b / 30) / usual) + 4 * min(.65, spoken) + .5 * best
-                            - .6 * max(0, abs(length - TAKE_BEST) - 1) - cost - costs[b] - seen))
-    # The best chain of n takes for every possible end of the last one.
+                            - .5 * max(0, 9 - length) - cost - costs[b] - seen))
+    # The best chain of n takes for every possible end of the last one and every total length in seconds.
     chain = {}
     for a, b, value in options:
         value += opening(a)
-        if b not in chain or value > chain[b][0]:
-            chain[b] = (value, [(a, b)])
+        key = b, round((b - a) / 30)
+        if key not in chain or value > chain[key][0]:
+            chain[key] = (value, [(a, b)])
+    starts = {}
+    for a, b, value in options:
+        starts.setdefault(a, []).append((b, value))
     found = {}
     questions = {f: unanswered(f) for f in ends}
     for n in TAKES:
         links = {}
-        for a in {x[0] for x in options}:
-            near = [(value - questions[b] - .12 * max(0, (a - b) / 30 - free), b) for b, (value, _) in chain.items()
-                    if least - 1e-6 <= (a - b) / 30 <= most]
-            if near:
-                links[a] = max(near)
+        for a in starts:
+            best = links[a] = {}
+            for (b, total), (value, _) in chain.items():
+                if least - 1e-6 <= (a - b) / 30 <= most:
+                    value -= questions[b] + .12 * max(0, (a - b) / 30 - free)
+                    if total not in best or value > best[total][0]:
+                        best[total] = (value, b)
         longer = {}
-        for a, b, value in options:
-            if a in links:
-                total = links[a][0] + value
-                if b not in longer or total > longer[b][0]:
-                    longer[b] = (total, chain[links[a][1]][1] + [(a, b)])
-        chain = longer
+        for a, best in links.items():
+            for total, (before, joint) in best.items():
+                for b, value in starts[a]:
+                    key = b, total + round((b - a) / 30)
+                    if key[1] <= TOTAL + 8 and (key not in longer or before + value > longer[key][0]):
+                        longer[key] = (before + value, (joint, total), a)
+        chain = {key: (value, chain[old][1] + [(a, key[0])]) for key, (value, old, a) in longer.items()}
         if not chain:
             break
-        value, spans = max(((v + ending(x[-1][1]), x) for v, x in chain.values()), key=lambda x: (x[0], -x[1][0][0]))
-        found[n] = (value / n + {3: 1.2, 4: 1.4}.get(n, 0), spans)
+        goal = min(TOTAL, n * (TAKE_MAX - 1))  # Two takes are not stretched to reach the usual length.
+        value, spans = max((((v + ending(x[-1][1])) / n - .6 * max(0, abs(sum(b - a for a, b in x) / 30 - goal) - 1), x) for v, x in chain.values()), key=lambda x: (x[0], -x[1][0][0]))
+        found[n] = (value - .6 * (TOTAL - goal), spans)
     if not found and skip != 'close':
         return montage_plan(duration, start, end, movement, lines, changes, takes, strength, avoid)
     if not found:
@@ -425,14 +436,21 @@ def framing(width, height, crop):
     return f'scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2'
 
 
+def lead(source, start):
+    """Seconds to read before a cut, so that its first picture is already decoded.
+    A .ts file has no index: after a seek there is no picture until the next key frame, which can take ten seconds."""
+    return min(start, 12.0 if Path(source).suffix.lower() == '.ts' else .5)
+
+
 def render(source, folder, segments, vid, audio, width, height, fps, crop, name, tell=lambda percent: None):
     """Cut, join and burn Short.ass in one pass: faster than three encodes, and nothing is lost between them."""
     inputs, chains = [], []
     for n, (start, length) in enumerate(segments):
-        inputs += ['-ss', f'{start:.6f}', '-t', f'{length + 1:.6f}', '-i', str(source)]
-        chains.append(f'[{n}:{vid}]{framing(width, height, crop)},setsar=1,fps={fps}:start_time=0,tpad=stop_mode=clone:stop_duration=2,'
-                      f'trim=end_frame={round(length * fps)},setpts=PTS-STARTPTS[v{n}]')
-        sound = f'[{n}:{audio}]aresample=48000:async=1:first_pts=0,' if audio is not None else 'anullsrc=r=48000:cl=stereo,'
+        early = math.floor(lead(source, start) * fps) / fps
+        inputs += ['-ss', f'{start - early:.6f}', '-t', f'{early + length + 1:.6f}', '-i', str(source)]
+        chains.append(f'[{n}:{vid}]{framing(width, height, crop)},setsar=1,fps={fps}:start_time=0,trim=start_frame={round(early * fps)},tpad=stop_mode=clone:stop_duration=2,'
+                      f'setpts=PTS-STARTPTS,trim=end_frame={round(length * fps)},setpts=PTS-STARTPTS[v{n}]')
+        sound = f'[{n}:{audio}]aresample=48000:async=1:first_pts=0,atrim=start_sample={round(early * 48000)},asetpts=PTS-STARTPTS,' if audio is not None else 'anullsrc=r=48000:cl=stereo,'
         fade = f',afade=t=in:d=0.05,afade=t=out:st={length - .15:.6f}:d=0.15' if len(segments) > 1 else ''
         chains.append(f'{sound}aformat=sample_fmts=fltp:channel_layouts=stereo,apad,atrim=end_sample={round(length * 48000)},asetpts=PTS-STARTPTS{fade}[a{n}]')
     fonts = ':fontsdir=fonts' if (Path(folder) / 'fonts').is_dir() else ''
@@ -480,14 +498,15 @@ def cut(source, output, target=44, start=None, mode='fit', keep_audio=True, widt
     for n, (t, length) in enumerate(segments, 1):
         inform(f'Вырезаю фрагмент {n}/{len(segments)} с {t:.2f} с…')
         name = f'Clip_{n:02}.mp4'
-        cmd = [ff, '-v', 'error', '-nostdin', '-ss', f'{t:.6f}', '-i', str(source)]
+        early = math.floor(lead(source, t) * fps) / fps
+        cmd = [ff, '-v', 'error', '-nostdin', '-ss', f'{t - early:.6f}', '-i', str(source)]
         if audio is None or not keep_audio:
             cmd += ['-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo']
         cmd += ['-map', f'0:{vid}', '-map', f'0:{audio}' if audio is not None and keep_audio else '1:a:0',
                 '-t', f'{length:.6f}', '-map_metadata', '-1', '-map_chapters', '-1',
-                '-vf', vf + f',setsar=1,fps={fps},tpad=stop_mode=clone:stop_duration=0.1',
+                '-vf', vf + f',setsar=1,fps={fps}:start_time=0,trim=start_frame={round(early * fps)},setpts=PTS-STARTPTS,tpad=stop_mode=clone:stop_duration=0.1',
                 '-c:v', 'libx264', '-threads', '4', *quality, '-pix_fmt', 'yuv420p',
-                '-af', 'aresample=async=1:first_pts=0,apad' + soft(length), '-c:a', 'aac', '-ar', '48000', '-ac', '2',
+                '-af', (f'aresample=48000:async=1:first_pts=0,atrim=start_sample={round(early * 48000)},asetpts=PTS-STARTPTS,apad' if audio is not None and keep_audio else 'apad') + soft(length), '-c:a', 'aac', '-ar', '48000', '-ac', '2',
                 '-b:a', '160k', '-movflags', '+faststart', name]
         run(cmd, output)
         names.append(name)

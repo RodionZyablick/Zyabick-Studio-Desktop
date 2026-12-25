@@ -249,7 +249,7 @@ stage.ondrop=e=>{e.preventDefault();if(busy)return;const f=[...e.dataTransfer.fi
 function shape(){
  const square=$("#look").value==="zyablick",whole=$("#edit-style").value==="continuous",seconds=make.elements.seconds;
  $("#crop-row").hidden=square;$("#takes-row").hidden=$("#skip-row").hidden=whole;$("#seconds-row").hidden=!whole;seconds.disabled=!whole;
- $("#stage-top").textContent=(square?"1:1 · 60 к/с · ":"9:16 · 30 к/с · ")+(whole?seconds.value+" с":"фрагменты по 13 с");
+ $("#stage-top").textContent=(square?"1:1 · 60 к/с · ":"9:16 · 30 к/с · ")+(whole?seconds.value+" с":"фрагменты, 32 с");
 }
 $("#look").onchange=e=>{make.elements.seconds.value=e.target.value==="zyablick"?32:44;shape();};
 $("#edit-style").onchange=make.elements.seconds.oninput=shape;
