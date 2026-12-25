@@ -3,7 +3,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import urlsplit, parse_qs, unquote
-from datetime import datetime
+from datetime import datetime, timedelta
 from importlib.util import find_spec
 import argparse, hmac, json, os, re, secrets, shutil, stat, subprocess, sys, threading, time, webbrowser
 
@@ -61,6 +61,8 @@ class Desk:
         self.lock=threading.RLock()
         self.active=None
         self.can_stop=False
+        self.alerts=[]
+        self.checking=threading.Lock()
         self.sources=self.root/'.sources'
         self.api=None
         self.channel=None
@@ -122,7 +124,7 @@ class Desk:
     def state(self):
         with self.lock:
             return {'settings':self.settings,'vidiq':bool(self.trends.key),'writer':bool(self.writer.key),'fonts':{k:v.family for k,v in self.fonts.items()},
-                    'speech':{'ready':self.speech.ready(),'possible':self.speech.possible(),'size':self.speech.download_size()},'youtube':self.account.channel,'dependencies':self.dep(),'active':self.active,'can_stop':self.can_stop,'jobs':self.jobs.copy(),
+                    'speech':{'ready':self.speech.ready(),'possible':self.speech.possible(),'size':self.speech.download_size()},'youtube':self.account.channel,'manage':self.account.manage,'alerts':self.alerts[-5:],'dependencies':self.dep(),'active':self.active,'can_stop':self.can_stop,'jobs':self.jobs.copy(),
                     'queues':[x.name for x in sorted(self.root.glob('Episode_*'),reverse=True) if EP.fullmatch(x.name) and (x/'queue.json').is_file()][:80],
                     'channel':{'id':self.channel['id'],'title':self.channel['snippet']['title'],'can_schedule':self.can_schedule} if self.channel else None}
 
@@ -132,7 +134,7 @@ class Desk:
         for r in info['results']:
             try:q=self.clip(name,r['folder'],ready=False)
             except ValueError:continue
-            for filename,key in [('YouTube.json','meta'),('upload-receipt.json','upload'),('publish-receipt.json','schedule'),('saved.json','saved')]:
+            for filename,key in [('YouTube.json','meta'),('upload-receipt.json','upload'),('publish-receipt.json','schedule'),('saved.json','saved'),('check.json','check')]:
                 fp=q/filename
                 if fp.is_file() and fp.resolve().parent==q:r[key]=read_json(fp)
             r['pending']=(q/'upload-pending.json').exists()
@@ -477,6 +479,58 @@ class Desk:
         if clips is not None and (not isinstance(clips,list) or not all(isinstance(c,str) and SHORT.fullmatch(c) for c in clips)):raise ValueError('Выбери ролики.')
         if not self.account.channel:raise ValueError('Сначала подключи канал YouTube.')
         return self.new_job('Готовлю публикацию…',lambda report:{'episode':dest.name,'published':self.send(dest,clips,report)})
+    # Uploaded clips are looked after until a day after they come out.
+    def notify(self,text):
+        """Something the user should know even when the window is closed."""
+    def uploaded(self,now):
+        for p in sorted(self.root.glob('Episode_*/Short_*/upload-receipt.json')):
+            q=p.parent
+            if not SHORT.fullmatch(q.name):continue
+            try:
+                sent=read_json(p);last=read_json(q/'check.json') if (q/'check.json').is_file() else {}
+                when=read_json(q/'publish-receipt.json')['publish_at'] if (q/'publish-receipt.json').is_file() else None
+                moment=datetime.fromisoformat((when or sent['created_at']).replace('Z','+00:00'))
+                if sent.get('channel_id')==self.account.channel['id'] and not last.get('removed') and now-moment<timedelta(days=1 if when else 3):yield q,sent['video_id'],last
+            except (OSError,ValueError,KeyError,TypeError):continue
+    def check_uploads(self):
+        """Ask YouTube about uploaded clips; a blocked one does not come out. Returns (checked, new problems)."""
+        if not self.account.channel:return 0,[]
+        with self.checking:
+            now=datetime.now().astimezone();clips=list(self.uploaded(now))
+            if not clips:return 0,[]
+            found=self.account.videos([v for _,v,_ in clips]);problems=[]
+            for q,ident,last in clips:
+                video=found.get(ident);state,text=youtube.verdict(video);removed=video is None
+                planned=(video or {}).get('status',{}).get('publishAt')
+                if state=='blocked' and planned and datetime.fromisoformat(planned.replace('Z','+00:00'))>now:
+                    try:
+                        if not self.account.manage:raise ValueError('Сними его с расписания в Studio. Чтобы программа делала это сама, подключи канал заново.')
+                        self.account.unschedule(video);removed=True;text+=' Снят с расписания, остался приватным.'
+                    except ValueError as e:text+=' '+str(e)
+                try:
+                    episode.write_json(q/'check.json',{'at':now.isoformat(timespec='seconds'),'state':state,'text':text,'removed':removed})
+                    if removed:(q/'publish-receipt.json').unlink(missing_ok=True)
+                    title=read_json(q/'YouTube.json')['title']
+                except (OSError,ValueError,KeyError):continue   # Deleted by the user meanwhile.
+                if state!='ok' and text!=last.get('text'):problems.append(f'«{title[:60]}»: {text}')
+            for text in problems:
+                self.alerts.append(text)
+                try:self.notify(text)
+                except Exception:pass
+            return len(clips),problems
+    def check_now(self,b):
+        if not self.account.channel:raise ValueError('Сначала подключи канал YouTube.')
+        def run(report):
+            checked,problems=self.check_uploads()
+            return {'checked':checked,'problems':len(problems)}
+        return self.new_job('Проверяю ролики на YouTube',run)
+    def watch(self,every=1800):
+        def look():
+            while True:
+                try:self.check_uploads()
+                except Exception:pass   # No connection: the next round comes soon.
+                time.sleep(every)
+        threading.Thread(target=look,daemon=True).start()
     def retry(self,b):
         """The user has looked into Studio and the clip is not there."""
         if self.active:raise ValueError('Дождись завершения текущей задачи.')
@@ -696,7 +750,7 @@ class Handler(BaseHTTPRequestHandler):
             methods={'/api/process':d.process,'/api/demo':d.demo,'/api/reveal':d.reveal,'/api/edit':d.edit,'/api/connect':d.connect,
                      '/api/upload':d.upload,'/api/schedule':d.schedule,'/api/settings':d.configure,
                      '/api/youtube':d.yt_connect,'/api/youtube/forget':d.yt_disconnect,'/api/publish':d.publish,'/api/retry':d.retry,'/api/speech':d.learn_speech,
-                     '/api/vidiq':d.vidiq,'/api/claude':d.claude,'/api/trends':d.explore,'/api/rewrite':d.rewrite,'/api/stop':d.stop,'/api/remix':d.remix,'/api/swap':d.swap,'/api/delete':d.delete,'/api/forget-source':d.forget_source}
+                     '/api/vidiq':d.vidiq,'/api/claude':d.claude,'/api/trends':d.explore,'/api/rewrite':d.rewrite,'/api/stop':d.stop,'/api/remix':d.remix,'/api/swap':d.swap,'/api/delete':d.delete,'/api/forget-source':d.forget_source,'/api/check':d.check_now}
             if u.path not in methods:raise FileNotFoundError('Действие не найдено.')
             return self.send_json({'job':methods[u.path](b)})
         except (BrokenPipeError,ConnectionResetError):pass
@@ -729,6 +783,7 @@ def main():
         print('ShiroCut · '+url,flush=True)
         print('Оставь окно открытым, пока работаешь.',flush=True)
         if not a.no_browser:webbrowser.open(url)
+        s.desk.watch()
         try:s.serve_forever()
         except KeyboardInterrupt:pass
 if __name__=='__main__':

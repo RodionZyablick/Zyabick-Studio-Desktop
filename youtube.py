@@ -16,7 +16,8 @@ TOKEN = 'https://oauth2.googleapis.com/token'
 REVOKE = 'https://oauth2.googleapis.com/revoke'
 API = 'https://www.googleapis.com/youtube/v3'
 UPLOAD = 'https://www.googleapis.com/upload/youtube/v3/videos'
-SCOPES = 'https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.readonly'
+SCOPES = 'https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.readonly ' \
+         'https://www.googleapis.com/auth/youtube.force-ssl'  # the last one only to take a blocked clip off the schedule
 CHUNK = 4 * 1024 * 1024      # a multiple of 256 KiB, as the resumable protocol requires
 LEAD = timedelta(minutes=30)  # time for YouTube to process the video and check copyright
 REASONS = {
@@ -59,9 +60,9 @@ def _explain(error):
     return YouTubeError(REASONS.get(reason) or f'YouTube ответил ошибкой {error.code}' + (f' ({reason})' if reason else '') + '.')
 
 
-def _json(url, data=None, headers=None):
+def _json(url, data=None, headers=None, method=None):
     try:
-        return json.loads(_send(url, data, headers)[2] or b'{}')
+        return json.loads(_send(url, data, headers, method)[2] or b'{}')
     except HTTPError as e:
         raise _explain(e) from None
     except (URLError, OSError) as e:
@@ -90,6 +91,11 @@ class Account:
     @property
     def channel(self):
         return self.data.get('channel') if self.data.get('refresh_token') else None
+
+    @property
+    def manage(self):
+        """May the program change videos? Sign-ins made before 0.16 may only upload and read."""
+        return bool(self.channel and self.data.get('manage'))
 
     def _save(self):
         temporary = self.path.with_suffix('.tmp')
@@ -151,7 +157,7 @@ class Account:
         items = _json(API + '/channels?part=snippet&mine=true', headers={'Authorization': 'Bearer ' + answer['access_token']}).get('items') or []
         if not items:
             raise YouTubeError(REASONS['youtubeSignupRequired'])
-        self.data = {**client, 'refresh_token': answer['refresh_token'],
+        self.data = {**client, 'refresh_token': answer['refresh_token'], 'manage': 'youtube.force-ssl' in answer.get('scope', ''),
                      'channel': {'id': items[0]['id'], 'title': items[0]['snippet']['title']}}
         self.access, self.until = answer['access_token'], time.time() + int(answer.get('expires_in', 3600))
         self._save()
@@ -166,6 +172,23 @@ class Account:
                 _send(REVOKE, urlencode({'token': token}).encode(), timeout=15)
             except OSError:
                 pass  # the local copy is gone; access can also be removed in the Google account
+
+    def videos(self, ids):
+        """{id: video} with its status and country limits. A deleted video is missing."""
+        found = {}
+        for n in range(0, len(ids), 50):
+            query = urlencode({'part': 'status,contentDetails', 'id': ','.join(ids[n:n + 50]), 'maxResults': 50})
+            for item in _json(API + '/videos?' + query, headers={'Authorization': 'Bearer ' + self.token()}).get('items') or []:
+                found[item['id']] = item
+        return found
+
+    def unschedule(self, video):
+        """Leave a scheduled video private. Everything else in its status stays as it was."""
+        status = {k: v for k, v in video['status'].items() if k in ('license', 'embeddable', 'publicStatsViewable', 'selfDeclaredMadeForKids', 'containsSyntheticMedia')}
+        body = json.dumps({'id': video['id'], 'status': {**status, 'privacyStatus': 'private'}}).encode()
+        answer = _json(API + '/videos?part=status', body, {'Authorization': 'Bearer ' + self.token(), 'Content-Type': 'application/json; charset=UTF-8'}, 'PUT').get('status', {})
+        if answer.get('privacyStatus') != 'private' or answer.get('publishAt'):
+            raise YouTubeError('YouTube не снял ролик с расписания.')
 
     def upload(self, video, meta, privacy, publish_at=None, kids=False, synthetic=False, progress=lambda percent: None, pause=time.sleep):
         """Send one file with the resumable protocol and return (video id, privacy)."""
@@ -222,6 +245,30 @@ def _put(session, data, span):
         if e.code == 308:
             return 308, dict(e.headers), b''
         raise
+
+
+REJECTED = {'claim': 'из-за претензии правообладателя', 'copyright': 'из-за авторских прав', 'duplicate': 'как повтор другого видео', 'length': 'из-за длины',
+            'inappropriate': 'из-за нарушения правил', 'termsOfUse': 'из-за нарушения правил', 'trademark': 'из-за товарного знака', 'legal': 'по юридической причине'}
+COUNTRIES, MANY = 249, 100
+
+
+def verdict(video):
+    """('ok' | 'limited' | 'blocked', text for the user). Claims that block nothing are not visible to the API."""
+    if video is None:
+        return 'blocked', 'Ролика больше нет на YouTube.'
+    status = video.get('status', {})
+    if status.get('uploadStatus') == 'rejected':
+        return 'blocked', 'YouTube отклонил ролик ' + REJECTED.get(status.get('rejectionReason'), 'без объяснения') + '.'
+    if status.get('uploadStatus') == 'failed':
+        return 'blocked', 'YouTube не смог обработать ролик.'
+    limits = video.get('contentDetails', {}).get('regionRestriction') or {}
+    closed = COUNTRIES - len(limits['allowed']) if 'allowed' in limits else len(limits.get('blocked') or [])
+    if closed >= MANY:
+        return 'blocked', 'YouTube заблокировал ролик почти во всём мире.' if closed < COUNTRIES - 5 else 'YouTube заблокировал ролик во всём мире.'
+    if closed > 0:
+        names = limits.get('blocked') or []
+        return 'limited', f'Ролик недоступен в части стран ({closed})' + (': ' + ', '.join(names[:8]) + ('…' if len(names) > 8 else '') if names else '') + '.'
+    return 'ok', ''
 
 
 def times(values):

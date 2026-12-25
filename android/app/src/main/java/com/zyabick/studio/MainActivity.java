@@ -77,6 +77,7 @@ public final class MainActivity extends Activity {
         root.addView(message, new FrameLayout.LayoutParams(-1, -1));
         setContentView(root);
         Engine.attach(this);
+        CheckJob.plan(getApplicationContext());
         Engine.start(this, (url, error) -> {
             if (isDestroyed()) return;
             if (error != null) message.setText("Не удалось запустить студию.\n\n" + error);

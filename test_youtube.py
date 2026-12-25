@@ -14,7 +14,11 @@ class Google(BaseHTTPRequestHandler):
         self.send_response(code)
         for k,v in headers.items():self.send_header(k,v)
         self.send_header('Content-Length',str(len(body)));self.end_headers();self.wfile.write(body)
-    def do_GET(self):self.reply(200,json.dumps({'items':[{'id':'UC'+'a'*22,'snippet':{'title':'Zyablick'}}]}).encode())
+    def do_GET(self):
+        if self.path.startswith('/videos'):
+            ids=parse_qs(urlsplit(self.path).query)['id'][0].split(',')
+            return self.reply(200,json.dumps({'items':[{'id':i,**self.server.shown[i]} for i in ids if i in self.server.shown]}).encode())
+        self.reply(200,json.dumps({'items':[{'id':'UC'+'a'*22,'snippet':{'title':'Zyablick'}}]}).encode())
     def do_POST(self):
         s=self.server;raw=self.rfile.read(int(self.headers['Content-Length']))
         if self.path=='/token':
@@ -26,6 +30,8 @@ class Google(BaseHTTPRequestHandler):
         s.metas.append(json.loads(raw));s.data=b'';self.reply(200,Location=f'http://127.0.0.1:{s.server_address[1]}/session')
     def do_PUT(self):
         s=self.server;raw=self.rfile.read(int(self.headers['Content-Length']))
+        if self.path.startswith('/videos'):
+            s.updates.append(json.loads(raw));return self.reply(200,json.dumps(s.updates[-1]).encode())
         span,size=self.headers['Content-Range'][6:].split('/')
         if s.breaks and raw:
             s.breaks-=1
@@ -44,6 +50,7 @@ class YouTube(unittest.TestCase):
     def setUp(self):
         self.g=g=ThreadingHTTPServer(('127.0.0.1',0),Google)
         g.tokens,g.metas,g.videos,g.data,g.breaks,g.keep_half,g.dead,g.expired,g.refuse=[],[],[],b'',0,False,False,False,''
+        g.shown,g.updates={},[]
         threading.Thread(target=g.serve_forever,daemon=True).start()
         self.addCleanup(g.server_close);self.addCleanup(g.shutdown)
         base=f'http://127.0.0.1:{g.server_address[1]}'
@@ -127,6 +134,24 @@ class YouTube(unittest.TestCase):
             with self.assertRaises(youtube.Unknown):self.desk.send(d,None,lambda m:None)
         self.assertTrue((d/'Short_01/upload-pending.json').exists())
         with self.assertRaisesRegex(ValueError,'Нет новых'):self.desk.send(d,None,lambda m:None)
+    def test_blocked_clip_leaves_the_schedule(self):
+        self.connect();d=self.episode(4);self.desk.configure({'kids':False,'synthetic':False});self.desk.send(d,None,lambda m:None)
+        told=[];self.desk.notify=told.append
+        def video(n,**more):return {'status':{'uploadStatus':'processed','privacyStatus':'private','publishAt':self.g.metas[n-1]['status']['publishAt'],'license':'youtube','selfDeclaredMadeForKids':False,**more.pop('status',{})},'contentDetails':more}
+        self.g.shown={'video000001':video(1),'video000002':video(2,regionRestriction={'blocked':['JP','US']}),'video000003':video(3,regionRestriction={'allowed':[]})}
+        self.g.shown['video000004']=video(4,status={'uploadStatus':'rejected','rejectionReason':'copyright'})
+        self.desk.account.data['manage']=False
+        self.assertEqual(self.desk.check_uploads()[0],4);self.assertFalse(self.g.updates);self.assertIn('подключи канал заново',told[-1])
+        self.desk.account.data['manage']=True;told.clear()
+        self.assertEqual(len(self.desk.check_uploads()[1]),2)
+        self.assertEqual([u['id'] for u in self.g.updates],['video000003','video000004'])
+        self.assertEqual(self.g.updates[0]['status'],{'license':'youtube','selfDeclaredMadeForKids':False,'privacyStatus':'private'})
+        rows=self.desk.inspect(d.name)['results']
+        self.assertEqual([r['check']['state'] for r in rows],['ok','limited','blocked','blocked']);self.assertEqual(['schedule' in r for r in rows],[True,True,False,False])
+        self.assertIn('Снят с расписания',rows[3]['check']['text']);self.assertIn('авторских прав',rows[3]['check']['text'])
+        # What is known is not repeated, and a clip already taken off is left alone.
+        self.assertEqual(self.desk.check_uploads(),(2,[]));self.assertEqual(len(self.g.updates),2)
+        self.assertEqual(self.job(self.desk.check_now({}))['result'],{'checked':2,'problems':0})
     def test_expired_sign_in(self):
         self.connect();self.g.expired=True;self.desk.account.until=0
         with self.assertRaisesRegex(ValueError,'заново'):self.desk.account.token()

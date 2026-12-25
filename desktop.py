@@ -46,6 +46,7 @@ def main():
     with single_instance(a.data), Server(Desk(a.data)) as server:
         background=threading.Thread(target=server.serve_forever,daemon=True)
         background.start()
+        server.desk.watch()
         api=NativeDialog(server.desk,webview)
         webview.settings['OPEN_EXTERNAL_LINKS_IN_BROWSER']=True
         api._window=webview.create_window('ShiroCut',url=f'http://{server.host}/#{server.desk.secret}',

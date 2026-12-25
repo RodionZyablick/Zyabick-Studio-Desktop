@@ -105,6 +105,10 @@ final class Engine {
             JobService.finish(app, count);
         }
 
+        public void alert(String text) {
+            JobService.alert(app, text);
+        }
+
         /** Google sign-in page in the phone's own browser. */
         public void openUrl(String url) {
             app.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));

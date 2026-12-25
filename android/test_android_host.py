@@ -123,6 +123,12 @@ class AndroidHostTests(unittest.TestCase):
                 time.sleep(.01)
             self.assertEqual(self.host.calls[-1], ('jobFinished', told))
 
+    def test_background_check_reaches_the_phone(self):
+        with patch.object(self.desk, 'check_uploads', return_value=(1, ['x'])), patch.object(android_main, '_server', type('S', (), {'desk': self.desk})):
+            self.assertEqual(android_main.check_uploads(), '1')
+        self.desk.notify('Текст')
+        self.assertEqual(self.host.calls[-1], ('alert', 'Текст'))
+
     def test_restart_removes_stale_copies(self):
         self.pick()
         android_main.AndroidDesk(self.desk.root, self.host)

@@ -104,6 +104,9 @@ class AndroidDesk(app.Desk):
     def open_url(self, url):
         self.host.openUrl(url)
 
+    def notify(self, text):
+        self.host.alert(text)
+
     def keep(self, path, title):
         self.host.saveVideo(str(path), title)
         return True
@@ -155,6 +158,7 @@ def start(native, files, cache, stamp, host):
         check_ffmpeg()
         _server = app.Server(AndroidDesk(Path(files) / 'Zyabick-Exports', host))
         threading.Thread(target=_server.serve_forever, daemon=True).start()
+        _server.desk.watch()
     return f'http://{_server.host}/#{_server.desk.secret}'
 
 
@@ -164,6 +168,11 @@ def pick(fd, size, name, mime):
 
 def pick_srt(fd, size, name):
     return json.dumps(_server.desk.pick_srt(fd, size, name), ensure_ascii=False)
+
+
+def check_uploads():
+    """Hourly work of CheckJob, also when the app is closed."""
+    return str(len(_server.desk.check_uploads()[1]))
 
 
 def save_clip(episode, clip):

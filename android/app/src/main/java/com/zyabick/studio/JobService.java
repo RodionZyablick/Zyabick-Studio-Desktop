@@ -18,7 +18,7 @@ import android.util.Log;
 /** Keeps an export running with the screen off or another app in front. */
 public final class JobService extends Service {
     private static final String CHANNEL = "jobs", TEXT = "text";
-    private static final int RUNNING = 1, RESULT = 2;
+    private static final int RUNNING = 1, RESULT = 2, ALERT = 3;
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static volatile boolean active;
     /** Set only after startForeground(), so it is always safe to stop. Main thread only. */
@@ -48,6 +48,15 @@ public final class JobService extends Service {
         if (count == -2) return;
         String text = count < 0 ? "Монтаж не завершён. Открой приложение, чтобы увидеть причину." : "Готово роликов: " + count;
         manager(app).notify(RESULT, notification(app, "ShiroCut", text, false));
+    }
+
+    /** A problem with an uploaded clip. Every one gets its own notification with sound. */
+    static void alert(Context app, String text) {
+        NotificationManager manager = app.getSystemService(NotificationManager.class);
+        manager.createNotificationChannel(new NotificationChannel("alerts", "Проблемы на YouTube", NotificationManager.IMPORTANCE_DEFAULT));
+        PendingIntent open = PendingIntent.getActivity(app, 0, new Intent(app, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
+        manager.notify(text, ALERT, new Notification.Builder(app, "alerts").setSmallIcon(R.drawable.ic_job).setContentTitle("Проблема с роликом")
+                .setContentText(text).setStyle(new Notification.BigTextStyle().bigText(text)).setContentIntent(open).setAutoCancel(true).build());
     }
 
     private static NotificationManager manager(Context app) {

@@ -123,6 +123,7 @@ async function showQueue(){
   const video=node("video");video.controls=true;video.preload="metadata";video.playsInline=true;video.src=media("Short_Final.mp4",r.folder)+"#t=0.1";
   const h=node("h3",r.meta.title),state=node("p",r.pending?"Загрузка прервалась в конце. Проверь ролик в Studio.":r.schedule?"Выйдет "+when(r.schedule.publish_at):r.upload?(r.upload.privacy==="public"?"Опубликован":"На канале, приватно"):r.saved?"В галерее":"Готов",r.upload?"state good":r.pending?"warning":"state");
   card.append(video,h,state);if(r.source_spans)card.append(node("p",pieces(r.source_spans),"state"));
+  if(r.check){if(r.check.state!=="ok")card.append(node("p",r.check.text,"warning"));else if(r.schedule)state.textContent+=`. Блокировок нет, проверено ${when(r.check.at)}`;}
   for(const w of r.warnings||[])card.append(node("p",w,"warning"));
   const row=node("div",null,"row");card.append(row);
   if(live&&!r.upload&&!r.pending){const p=btn("Опубликовать","go");publish([r.folder],p);row.append(p);}
@@ -152,7 +153,7 @@ async function showQueue(){
   const links=node("div",null,"links");links.append(link(media("Short.srt",r.folder),"Субтитры SRT"),link(media("YouTube.json",r.folder),"Тексты JSON"));
   if(r.upload&&/^[\w-]{11}$/.test(r.upload.video_id))links.prepend(link(studio(r.upload.video_id),"Открыть в Studio"));
   form.append(links);
-  const gone=btn("Удалить ролик","quiet bad");gone.onclick=wrap(async()=>{dirty.delete(r.folder);unsaved();await remove("Удалить ролик из программы? Копии в галерее и на YouTube останутся.","/api/delete",{episode:selected,clip:r.folder});});form.append(gone);
+  const gone=btn("Удалить ролик","quiet bad");gone.onclick=wrap(async()=>{dirty.delete(r.folder);unsaved();await remove("Удалить ролик из программы? Копии в галерее и на YouTube останутся, но проверять его на блокировку программа перестанет.","/api/delete",{episode:selected,clip:r.folder});});form.append(gone);
  }
 }
 
@@ -163,7 +164,7 @@ function space(){
 }
 async function remove(text,url,body){if(!confirm(text))return;await api(url,body);await refresh();await showQueue();}
 $("#drop-source").onclick=wrap(async()=>{unsaved();await remove("Удалить исходник? Пересобрать ролики этой серии уже не получится, готовые останутся.","/api/forget-source",{});});
-$("#drop-episode").onclick=wrap(async()=>{dirty.clear();await remove("Удалить всю серию из программы? То, что уже в галерее и на YouTube, останется.","/api/delete",{episode:selected});});
+$("#drop-episode").onclick=wrap(async()=>{dirty.clear();await remove("Удалить всю серию из программы? То, что уже в галерее и на YouTube, останется, но проверять эти ролики на блокировку программа перестанет.","/api/delete",{episode:selected});});
 $("#stop").onclick=async()=>{$("#stop").disabled=true;try{await api("/api/stop",{});working("Останавливаю");}catch(x){status(x.message,true);}};
 function subtitles(){return srtInput.files[0]?.name||phoneSrt?.name||(nativeVideo?.sidecar&&sidecar.checked?nativeVideo.sidecar:"");}
 function canGo(){$("#go").disabled=busy||!(nativeVideo||localVideo)||!(subtitles()||app.dependencies?.asr||app.speech?.possible);}
@@ -249,7 +250,7 @@ function settings(){
  $("#claude-state").textContent=app.writer?"подключены":"";$("#vidiq-state").textContent=app.vidiq?"подключён":"";
  $("#publishing").hidden=!app.youtube;auto.hidden=!android&&!app.youtube;$("#demo").hidden=!!android;
  const s=app.settings;$("#auto-row").hidden=!app.youtube;$("#auto-now").checked=s.auto;$("#auto-note").textContent=plan().replace(/^./,c=>c.toUpperCase());
- $("#linked").hidden=!app.youtube;$("#connect").hidden=!!app.youtube;$("#channel-name").textContent=app.youtube?.title||"";
+ $("#linked").hidden=!app.youtube;$("#manage-note").hidden=!app.youtube||app.manage;$("#connect").hidden=!!app.youtube;$("#channel-name").textContent=app.youtube?.title||"";
  $("#save-row").hidden=!android;field$("save").checked=s.save;field$("auto").checked=s.auto;
  auto.querySelector(`[value=${s.mode}]`).checked=true;$("#times-row").hidden=s.mode!=="schedule";
  if(document.activeElement!==field$("times"))field$("times").value=s.times.join(", ");
@@ -305,6 +306,10 @@ $("#connect").onsubmit=wrap(async()=>{
  const f=$("#client").files[0];if(!f)throw Error("Сначала выбери скачанный JSON.");
  const r=await waitJob((await api("/api/youtube",{client:await send(f)})).job);$("#client").value="";$("#client-pick").textContent="Выбрать скачанный JSON";status("Канал подключён: "+r.channel);
 });
+$("#check-now").onclick=wrap(async()=>{const r=await waitJob((await api("/api/check",{})).job);status(!r.checked?"Свежих роликов на YouTube нет, проверять нечего.":r.problems?"Есть проблема, смотри вкладку «Ролики».":`Проверено: ${clips(r.checked)}. Новых блокировок нет.`,!!r.problems);});
+let told=0;
+function alerts(){const all=app.alerts||[];if(all.length>told)status(all[all.length-1],true);told=all.length;}
+setInterval(async()=>{if(busy||document.hidden||dirty.size||!app.youtube)return;try{const n=(await api("/api/state")).alerts;if(n.length!==told&&!busy){await refresh();if(document.querySelector(".clip details[open]")===null)await showQueue();alerts();}}catch{}},120000);
 $("#forget").onclick=wrap(async()=>{if(!confirm("Отключить канал? Уже загруженные ролики останутся на YouTube."))return;await api("/api/youtube/forget",{});await refresh();});
 
-(async()=>{try{await refresh();if(app.active&&!watching){locks(true);try{const r=await waitJob(app.active);if(r.count!==undefined)finished(r);}finally{locks(false);}}else await showQueue();}catch(x){rest();status(x.message,true);}})();
+(async()=>{try{await refresh();if(app.active&&!watching){locks(true);try{const r=await waitJob(app.active);if(r.count!==undefined)finished(r);}finally{locks(false);}}else await showQueue();alerts();}catch(x){rest();status(x.message,true);}})();
