@@ -20,6 +20,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.WindowInsets;
 import android.webkit.JavascriptInterface;
+import android.webkit.PermissionRequest;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -45,13 +46,14 @@ import java.util.Locale;
 
 /** One WebView with the same interface as the desktop window. */
 public final class MainActivity extends Activity {
-    private static final int PICK_VIDEO = 1, PICK_FORM_FILE = 2, NOTIFICATIONS = 3;
+    private static final int PICK_VIDEO = 1, PICK_FORM_FILE = 2, NOTIFICATIONS = 3, MICROPHONE = 4;
     private FrameLayout root;
     private TextView message;
     private WebView web;
     private Uri home;
     private String pickCall;
     private ValueCallback<Uri[]> formFile;
+    private PermissionRequest microphone;
     private View fullscreen;
     private WebChromeClient.CustomViewCallback fullscreenDone;
     private Object backCallback;
@@ -115,6 +117,17 @@ public final class MainActivity extends Activity {
     void askForNotifications() {
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, NOTIFICATIONS);
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int request, String[] names, int[] results) {
+        if (request == MICROPHONE && microphone != null) {
+            PermissionRequest asked = microphone;
+            microphone = null;
+            if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED)
+                asked.grant(new String[]{PermissionRequest.RESOURCE_AUDIO_CAPTURE});
+            else asked.deny();
+        }
     }
 
     void showProgress(String text) {
@@ -290,6 +303,27 @@ public final class MainActivity extends Activity {
     }
 
     private final class Dialogs extends WebChromeClient {
+        /** The microphone, and nothing else, for the app's own page. */
+        @Override
+        public void onPermissionRequest(PermissionRequest request) {
+            String[] wanted = request.getResources();
+            if (!home.getAuthority().equals(request.getOrigin().getAuthority()) || wanted.length != 1
+                    || !PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(wanted[0])) {
+                request.deny();
+            } else if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                request.grant(wanted);
+            } else {
+                if (microphone != null) microphone.deny();
+                microphone = request;
+                requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, MICROPHONE);
+            }
+        }
+
+        @Override
+        public void onPermissionRequestCanceled(PermissionRequest request) {
+            if (request == microphone) microphone = null;
+        }
+
         @Override
         public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
             if (formFile != null) formFile.onReceiveValue(null);

@@ -17,7 +17,9 @@ EP = re.compile(r'Episode_[0-9]{8}_[0-9]{6}_[0-9a-f]{6}')
 SHORT = re.compile(r'Short_(?:0[1-9]|1[0-9]|20)')
 VID = re.compile(r'[A-Za-z0-9_-]{11}')
 CH = re.compile(r'UC[A-Za-z0-9_-]{22}')
-EXT = frozenset('.mp4 .mkv .mov .avi .m4v .webm .ts .srt .json'.split())
+VIDEO = frozenset('.mp4 .mkv .mov .avi .m4v .webm .ts'.split())
+VOICE = frozenset('.webm .mp4 .m4a .mp3 .wav .ogg .opus .aac'.split())
+EXT = VIDEO | VOICE | {'.srt','.json'}
 MEDIA = {'Short_Final.mp4':'video/mp4','Short.srt':'application/x-subrip','YouTube.txt':'text/plain; charset=utf-8',
          'YouTube.json':'application/json'}
 GB = 1024**3
@@ -141,6 +143,7 @@ class Desk:
             if 'meta' in r:r['warnings']=titles.warnings(r['meta'])
             r['previous']='previous' in r and (p/(r['folder']+'.old')).is_dir()
             r.pop('seen',None)
+            r['voiced']=(q/episode.UNVOICED).is_file()
         source=self.source_of(p)
         info['remix']=source is not None
         # Only a copy inside the program takes the user's space.
@@ -214,7 +217,7 @@ class Desk:
 
     def process(self,b):
         if b.get('rights') is not True:raise ValueError('Подтверди права на публикацию.')
-        key,src=self.given(b,'video',allow=EXT-{'.srt','.json'})
+        key,src=self.given(b,'video',allow=VIDEO)
         srtkey,srt=self.given(b,'srt',optional=True,allow={'.srt'})
         subtitle_source='selected' if srt else 'speech'
         if srt is None and b.get('sidecar') is True:
@@ -333,6 +336,19 @@ class Desk:
                 except Exception as e:done['notice']='Не удалось сохранить в галерею: '+public_error(e)
             return done
         return self.new_job('Ищу другой вариант',run)
+    def voice(self,b):
+        """Put the user's own commentary over a clip, or take it off when no recording is given."""
+        q=self.unsent(b);key,sound=self.given(b,'voice',optional=True,allow=VOICE)
+        def run(report):
+            if sound:episode.add_voice(q,sound[0])
+            else:episode.drop_voice(q)
+            done={'episode':q.parent.name}
+            (q/'saved.json').unlink(missing_ok=True)
+            if self.settings['save']:
+                try:self.save_clip(q,read_json(q/'YouTube.json'))
+                except Exception as e:done['notice']='Не удалось сохранить в галерею: '+public_error(e)
+            return done
+        return self.new_job('Накладываю голос' if sound else 'Убираю голос',run,[key] if key else ())
     def swap(self,b):
         q=self.unsent(b)
         with self.lock:
@@ -750,7 +766,7 @@ class Handler(BaseHTTPRequestHandler):
             methods={'/api/process':d.process,'/api/demo':d.demo,'/api/reveal':d.reveal,'/api/edit':d.edit,'/api/connect':d.connect,
                      '/api/upload':d.upload,'/api/schedule':d.schedule,'/api/settings':d.configure,
                      '/api/youtube':d.yt_connect,'/api/youtube/forget':d.yt_disconnect,'/api/publish':d.publish,'/api/retry':d.retry,'/api/speech':d.learn_speech,
-                     '/api/vidiq':d.vidiq,'/api/claude':d.claude,'/api/trends':d.explore,'/api/rewrite':d.rewrite,'/api/stop':d.stop,'/api/remix':d.remix,'/api/swap':d.swap,'/api/delete':d.delete,'/api/forget-source':d.forget_source,'/api/check':d.check_now}
+                     '/api/vidiq':d.vidiq,'/api/claude':d.claude,'/api/trends':d.explore,'/api/rewrite':d.rewrite,'/api/stop':d.stop,'/api/remix':d.remix,'/api/swap':d.swap,'/api/voice':d.voice,'/api/delete':d.delete,'/api/forget-source':d.forget_source,'/api/check':d.check_now}
             if u.path not in methods:raise FileNotFoundError('Действие не найдено.')
             return self.send_json({'job':methods[u.path](b)})
         except (BrokenPipeError,ConnectionResetError):pass

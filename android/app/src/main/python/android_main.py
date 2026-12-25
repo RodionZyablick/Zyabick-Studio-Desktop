@@ -13,7 +13,7 @@ import autocut
 MIME_EXT = {'video/mp4': '.mp4', 'video/x-matroska': '.mkv', 'video/quicktime': '.mov', 'video/webm': '.webm',
             'video/x-msvideo': '.avi', 'video/avi': '.avi', 'video/mp2t': '.ts', 'video/x-m4v': '.m4v'}
 QUIET = -2  # Nothing to tell about: trends, texts, a job the user has stopped.
-VIDEO = app.EXT - {'.srt', '.json'}
+VIDEO = app.VIDEO
 FONTS = """<?xml version="1.0"?>
 <!DOCTYPE fontconfig SYSTEM "fonts.dtd">
 <fontconfig>

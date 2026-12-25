@@ -4,7 +4,7 @@ import secrets
 import sys
 from pathlib import Path
 import threading
-from app import Desk, Server, EXT, adjacent_srt, single_instance
+from app import Desk, Server, VIDEO, adjacent_srt, single_instance
 
 class NativeDialog:
     def __init__(self, desk, engine):
@@ -21,7 +21,7 @@ class NativeDialog:
         if not items:
             return None
         path=Path(items[0]).resolve()
-        if not path.is_file() or path.suffix.lower() not in EXT-{'.srt','.json'}:
+        if not path.is_file() or path.suffix.lower() not in VIDEO:
             raise ValueError('Этот формат не поддерживается.')
         ident=secrets.token_hex(12)
         with self._desk.lock:

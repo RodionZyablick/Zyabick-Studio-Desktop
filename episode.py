@@ -3,7 +3,7 @@ from argparse import ArgumentParser
 from bisect import bisect_right
 from dataclasses import asdict,dataclass
 from datetime import datetime
-import errno, json, math, os, queue, re, shutil, statistics, subprocess, sys, threading, unicodedata
+import array, errno, json, math, os, queue, re, shutil, statistics, subprocess, sys, threading, unicodedata
 from pathlib import Path
 import asr
 import autocut
@@ -273,6 +273,37 @@ def make_clip(p,source,folder,number,plan,used,trends,write,progress):
         else:
             reason=f'Не удалось {stage}. Проверь исходник, доступ к папке и свободное место.'
         return {**row,'state':'failed','reason':reason}
+
+UNVOICED='Short_Unvoiced.mp4'
+
+def add_voice(folder,recording):
+    """Mix the user's voice into a finished clip. The clip's own sound steps back while they speak; the picture is not encoded again."""
+    folder=Path(folder);ff=autocut.binary('ffmpeg');final=folder/'Short_Final.mp4';base=folder/UNVOICED;mixed=folder/'Short_Voiced.mp4'
+    source=base if base.is_file() else final
+    try:pcm=array.array('h',autocut.run([ff,'-v','error','-nostdin','-i',str(recording),'-map','0:a:0','-ac','1','-ar','8000','-c:a','pcm_s16le','-f','s16le','-']))
+    except autocut.MediaCommandError:raise ValueError('Не удалось прочитать запись голоса.') from None
+    if len(pcm)<4000 or max(max(pcm),-min(pcm))<330:raise ValueError('На записи не слышно голоса. Проверь микрофон и запиши ещё раз.')
+    info=json.loads(autocut.run([autocut.binary('ffprobe'),'-v','error','-show_streams','-of','json',str(source)]))['streams']
+    picture=next(s for s in info if s['codec_type']=='video');seconds=float(picture['duration'])
+    same='aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo'
+    graph=(f'[1:a:0]aresample=48000:async=1:first_pts=0,highpass=f=80,loudnorm=I=-15:TP=-1.5:LRA=7,{same},apad,atrim=0:{seconds:.6f},asplit[voice][key];'
+           f'[0:a:0]{same}[clip];[clip][key]sidechaincompress=threshold=0.02:ratio=10:attack=15:release=450[low];'
+           '[low][voice]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.94:level=0[a]')
+    try:
+        autocut.run([ff,'-v','error','-nostdin','-y','-i',str(source),'-i',str(recording),'-filter_complex',graph,'-map','0:v:0','-map','[a]','-map_metadata','-1',
+            '-c:v','copy','-c:a','aac','-b:a','192k','-t',f'{seconds:.6f}','-movflags','+faststart',mixed.name],folder)
+        media_check(folder,seconds,picture['width'],mixed.name,picture['height'])
+        if source is final:
+            # A copy first: the finished clip is in its place at every moment.
+            shutil.copyfile(final,folder/'Short_Unvoiced.tmp');(folder/'Short_Unvoiced.tmp').replace(base)
+        mixed.replace(final)
+    finally:
+        mixed.unlink(missing_ok=True);(folder/'Short_Unvoiced.tmp').unlink(missing_ok=True)
+
+def drop_voice(folder):
+    base=Path(folder)/UNVOICED
+    if not base.is_file():raise ValueError('У этого ролика нет твоей озвучки.')
+    base.replace(Path(folder)/'Short_Final.mp4')
 
 SWAPPED=('source_spans','title','seconds')
 

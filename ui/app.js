@@ -100,6 +100,47 @@ function field(text,input){const n=node("label",text,"field");n.append(input);re
 function btn(text,cls="quiet"){const b=node("button",text,cls);b.type="button";b.dataset.lock="";b.disabled=busy;return b;}
 const studio=id=>"https://studio.youtube.com/video/"+encodeURIComponent(id)+"/edit";
 
+// The user's own commentary: the clip plays silently while the microphone records.
+let endTake=null;
+async function record(video,button){
+ if(!navigator.mediaDevices?.getUserMedia||!window.MediaRecorder)throw Error("Здесь нельзя записать голос. Выбери готовый файл.");
+ let mic;
+ try{mic=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:true,autoGainControl:true}});}
+ catch(e){throw Error(e.name==="NotAllowedError"?"Нет доступа к микрофону. Разреши его в настройках приложения или выбери готовый файл.":"Микрофон не найден или занят другим приложением.");}
+ const muted=video.muted,label=button.textContent,parts=[];let tick,away;
+ try{
+  const type=["audio/webm;codecs=opus","audio/mp4","audio/ogg;codecs=opus"].find(t=>MediaRecorder.isTypeSupported(t)),rec=new MediaRecorder(mic,type?{mimeType:type}:{});
+  rec.ondataavailable=e=>{if(e.data.size)parts.push(e.data);};
+  video.pause();video.muted=true;video.currentTime=0;
+  let broken=false;
+  const over=new Promise((done,fail)=>{rec.onstop=done;rec.onerror=()=>fail(Error("Запись прервалась. Попробуй ещё раз."));});
+  endTake=()=>{if(rec.state!=="inactive")rec.stop();};
+  away=()=>{if(document.hidden){broken=true;endTake();}};document.addEventListener("visibilitychange",away);
+  await video.play();rec.start();button.disabled=false;
+  const show=()=>{button.textContent=`Закончить · ${clock(Math.max(0,video.duration-video.currentTime))}`;};show();tick=setInterval(show,250);
+  video.onended=endTake;await over;
+  if(broken)throw Error("Запись прервана: приложение было свёрнуто. Запиши ещё раз.");
+  const kind=(rec.mimeType||type||"").includes("mp4")?"m4a":(rec.mimeType||type||"").includes("ogg")?"ogg":"webm";
+  return new File(parts,"голос."+kind,{type:rec.mimeType});
+ }finally{
+  clearInterval(tick);document.removeEventListener("visibilitychange",away);endTake=null;video.onended=null;video.pause();video.muted=muted;
+  mic.getTracks().forEach(t=>t.stop());button.textContent=label;button.disabled=busy;
+ }
+}
+async function narrate(clip,file){
+ const r=await waitJob((await api("/api/voice",{episode:selected,clip,voice:file?await send(file):""})).job);
+ status(r.notice||(file?"Голос наложен. Послушай, что получилось.":"Голос убран."),!!r.notice);
+}
+function voicePanel(r,video){
+ const box=node("details"),row=node("div",null,"row"),rec=btn(r.voiced?"Записать заново":"Записать голос","go"),pick=btn("Выбрать файл");
+ box.append(node("summary",r.voiced?"Твоя озвучка наложена":"Озвучить своим голосом"),node("p","Ролик пойдёт без звука, говори поверх. Когда говоришь, звук серии сам станет тише.","fine"),row);
+ const go=wrap(async()=>{unsaved();await narrate(r.folder,await record(video,rec));});
+ rec.onclick=()=>endTake?endTake():go();
+ pick.onclick=()=>{const f=$("#voice-file");f.value="";f.onchange=wrap(async()=>{if(!f.files[0])return;unsaved();await narrate(r.folder,f.files[0]);});f.click();};
+ row.append(rec,pick);
+ if(r.voiced){const off=btn("Убрать голос");off.onclick=wrap(async()=>{unsaved();await narrate(r.folder,null);});row.append(off);}
+ return box;
+}
 const clock=t=>{t=Math.round(t);return Math.floor(t/60)+":"+String(t%60).padStart(2,"0");};
 function pieces(spans){
  if(!spans?.length)return "";
@@ -136,6 +177,7 @@ async function showQueue(){
    if(queueData.remix){const v=btn("Другой вариант");v.onclick=wrap(async()=>{unsaved();const x=await waitJob((await api("/api/remix",{episode:selected,clip:r.folder})).job);status(x.notice||"Готов другой вариант. Прежний можно вернуть.",!!x.notice);});row.append(v);}
    if(r.previous){const v=btn("Вернуть прежний");v.onclick=wrap(async()=>{unsaved();await api("/api/swap",{episode:selected,clip:r.folder});await showQueue();});row.append(v);}
   }
+  if(live&&!r.upload&&!r.pending)card.append(voicePanel(r,video));
   const more=node("details"),form=node("form"),sent=!!(r.upload||r.pending);more.append(node("summary",sent?"Подробности":"Изменить текст"),form);card.append(more);
   const title=node("input"),desc=node("textarea"),tags=node("input"),variants=node("select");
   title.value=r.meta.title;title.maxLength=100;title.required=true;title.spellcheck=true;desc.value=r.meta.description;desc.maxLength=5000;tags.value=(r.meta.tags||[]).join(", ");

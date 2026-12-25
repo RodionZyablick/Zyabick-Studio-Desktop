@@ -1,4 +1,4 @@
-import http.client,io,json,os,shutil,subprocess,tempfile,threading,time,unittest
+import array, http.client,io,json,os,shutil,subprocess,tempfile,threading,time,unittest
 from datetime import datetime,timedelta,timezone
 from pathlib import Path
 from unittest.mock import patch
@@ -245,6 +245,26 @@ class MediaEndToEnd(unittest.TestCase):
         when='2030-01-01T10:00:00Z';(self.root/name/CLIP/'publish-receipt.json').write_text(json.dumps({'publish_at':when}))
         self.assertEqual(self.req('/api/delete',clip)[0],200)
         self.assertFalse((self.root/name).exists());self.assertFalse(list(self.d.sources.iterdir()));self.assertEqual(self.d.taken(),[when])
+    @unittest.skipUnless(os.getenv('ZYABICK_TEST_FIXTURE'),'Set ZYABICK_TEST_FIXTURE to a local fixture folder')
+    def test_voice_over_and_back(self):
+        with patch.object(self.d.trends,'research',return_value=None):name=self.wait(self.montage(limit=1))['result']['episode']
+        q=self.root/name/CLIP;final=q/'Short_Final.mp4';clip={'episode':name,'clip':CLIP};before=final.read_bytes();ff=autocut.binary('ffmpeg')
+        def sound(source,*codec):
+            p=self.root/('take'+codec[-1]);autocut.run([ff,'-v','error','-y','-f','lavfi','-i',source,*codec[:-1],str(p)]);return self.import_(p.name,p.read_bytes())
+        def voice(ident):return self.wait(json.loads(self.req('/api/voice',{**clip,'voice':ident})[2])['job'])
+        def level(hz,at,path=final):
+            pcm=array.array('h',autocut.run([ff,'-v','error','-ss',str(at),'-t','2','-i',str(path),'-af',f'bandpass=f={hz}:width_type=h:w=60','-ac','1','-ar','16000','-f','s16le','-']))
+            return (sum(x*x for x in pcm)/len(pcm))**.5
+        self.assertIn('не слышно',voice(sound('anullsrc=r=48000','-t','3','-c:a','libopus','.webm'))['message']);self.assertEqual(final.read_bytes(),before)
+        self.assertEqual(voice(sound('sine=f=2500:d=5','-c:a','libopus','.webm'))['state'],'done')
+        self.assertTrue(self.d.inspect(name)['results'][0]['voiced'])
+        self.assertGreater(level(2500,2),20*max(1,level(2500,12)));self.assertAlmostEqual(level(2500,12),level(2500,12,q/episode.UNVOICED),delta=60)
+        picture=lambda p:autocut.run([ff,'-v','error','-i',str(p),'-map','0:v','-c','copy','-f','md5','-'])
+        self.assertEqual(picture(final),picture(q/episode.UNVOICED))
+        # A new take replaces the old one instead of lying on top of it.
+        self.assertEqual(voice(sound('sine=f=4000:d=5','-c:a','aac','.m4a'))['state'],'done');self.assertLess(level(2500,2),level(4000,2)/20)
+        self.assertEqual(voice('')['state'],'done');self.assertEqual(final.read_bytes(),before)
+        self.assertEqual(voice('')['state'],'failed');self.assertFalse(list(self.d.inbox.iterdir()))
     @unittest.skipUnless(os.getenv('ZYABICK_TEST_FIXTURE'),'Set ZYABICK_TEST_FIXTURE to a local fixture folder')
     def test_stop_leaves_nothing_half_made(self):
         self.assertEqual(self.req('/api/stop',{})[0],400)
