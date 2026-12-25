@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import threading
 import zipfile
@@ -67,6 +68,13 @@ class Progress:
         return part
 
 
+def file_name(title):
+    """YouTube takes the title of a manual upload from the file name, where Android allows no «?», «:» or quotes."""
+    text = title.replace('?', '\uff1f').replace('"', '\u2019\u2019')
+    text = re.sub(r'[\\/:*<>|\x00-\x1f\x7f]', ' ', text)
+    return re.sub(r'\s+(?=[!.,…\uff1f])', '', ' '.join(text.split())) or 'Short'
+
+
 class AndroidDesk(app.Desk):
     def __init__(self, root, host):
         self.host = host
@@ -108,7 +116,7 @@ class AndroidDesk(app.Desk):
         self.host.alert(text)
 
     def keep(self, path, title):
-        self.host.saveVideo(str(path), title)
+        self.host.saveVideo(str(path), file_name(title))
         return True
 
     def reveal(self, b):

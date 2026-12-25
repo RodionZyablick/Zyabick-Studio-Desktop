@@ -56,6 +56,20 @@ class Texts(unittest.TestCase):
             self.assertLessEqual(len(meta['description'].encode()),5000)
             self.assertNotIn('{',meta['description']+meta['title'])
             self.assertEqual(titles.warnings(meta),[],work)
+    def test_name_without_the_episode(self):
+        for work,name in (('Неизвестный тайтл 5 серия','Неизвестный тайтл'),('[Rel] Наруто - 05 (1080p) [AB12].mkv','Наруто'),('Solo.Leveling.S02E05.1080p.WEB-DL','Solo Leveling'),
+                          ('2 сезон 3 серия Блич','Блич'),('Блич 7-я серия','Блич'),('Re:Zero 3rd season','Re:Zero'),('Моб Психо 100','Моб Психо 100'),('Кайдзю № 8','Кайдзю № 8'),
+                          ('86','86'),('Ранма 1/2','Ранма 1/2'),('1080p','1080p')):
+            self.assertEqual(titles.plain(work),name,work)
+        meta=titles.compose('Неизвестный тайтл 5 серия',self.cues)
+        self.assertIn('#неизвестныйтайтл ',meta['title']);self.assertNotRegex(json.dumps(meta['tags'],ensure_ascii=False)+meta['description'],r'5\s*серия')
+    def test_few_exact_hashtags(self):
+        for work in [p['name'] for p in titles.load()['titles']]+['Наруто 5 серия','X'*120]:
+            for n in (1,2):
+                tags=titles.compose(work,[Cue(0,2,'Окарун, я убью врага!')],n,entities='Момо Аясэ',trends={'tags':['аниме моменты','окарун']})['description'].split('\n\n')[-1].split()
+                self.assertLessEqual(len(tags),5);self.assertEqual(tags[-1],'#shorts');self.assertEqual(len(set(tags)),len(tags));self.assertIn('#момоаясэ',tags);self.assertNotIn('#анимемоменты',tags)
+        self.assertEqual(tags[0],'#момоаясэ')
+        self.assertEqual(titles.compose('Наруто 5 серия',self.cues)['description'].split('\n\n')[-1].split()[0],'#наруто')
     def test_warns_about_slips(self):
         meta=titles.compose('Дандадан',self.cues)
         meta.update(title=meta['title']+' #zyablick',description='Как вам [Имя персонажа]?',tags=['jjk'])

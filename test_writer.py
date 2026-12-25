@@ -59,7 +59,7 @@ class WriterTests(unittest.TestCase):
         for bad in ('годжо','сукуна','mrbeast','example','все серии'):self.assertNotIn(bad,everything)
         self.assertIn('Окаруну велят бежать',m['description']);self.assertIn('А ты бы остался? 👇',m['description']);self.assertIn('#окарун',m['description'])
         self.assertEqual(m['tags'][:2],['дандадан окарун','Окарун']);self.assertLessEqual(sum(len(t)+3 for t in m['tags']),450)
-        self.assertTrue(m['description'].endswith('#shorts'));self.assertEqual(titles.warnings(m),[]);self.assertTrue(all(len(t)<=100 for t in m['title_candidates']))
+        self.assertTrue(m['description'].endswith('#shorts'));self.assertLessEqual(m['description'].count('#'),5);self.assertEqual(titles.warnings(m),[]);self.assertTrue(all(len(t)<=100 for t in m['title_candidates']))
     def test_titles_of_one_episode_differ(self):
         write=self.w.session();a,b=(write(titles.compose('Дандадан',CUES,n),'Дандадан',CUES,n) for n in (1,2))
         self.assertNotEqual(a['hooks'][0],b['hooks'][0]);self.assertIn(a['hooks'][0],self.s.seen[1]['messages'][0]['content'])

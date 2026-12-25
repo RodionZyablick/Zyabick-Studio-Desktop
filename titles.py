@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 import unicodedata
 
-TITLE_LIMIT, TAG_LIMIT = 100, 450
+TITLE_LIMIT, TAG_LIMIT, HASHTAGS = 100, 450, 5
 _YOU = re.compile(r'\b(я|мы|ты|вы|меня|мне|тебя|тебе|мой|моя|твой|твоя|наш\w*)\b')
 
 
@@ -23,18 +23,47 @@ def _matches(profile, text):
     return any(_key(a) in text for a in profile['aliases'])
 
 
+# Where the name of an anime ends in a file name: season, episode, quality or the kind of release.
+_END = re.compile(r'''(?<![\w-])(?:
+    s\d{1,2}(?:\s*e\d+)?|e\d{1,4}|\d{1,2}x\d{2,3}|
+    (?:сезон|серия|серии|эпизод|часть|season|episode|part|ep)\s*[№\#]?\s*\d+|
+    \d+(?:\s*-?\s*(?:й|я|ый|ая|st|nd|rd|th))?\s*(?:сезон|серия|серии|эпизод|часть|season|episode|part)|
+    (?:19|20)\d\d(?=\s*$|\s+(?:web|bd|blu|hd|dvd|\d{3,4}p))|
+    \d{3,4}[pр]|4k|web(?:-?dl(?:rip)?|-?rip)|bd-?rip|bdremux|blu-?ray|hdtv(?:rip)?|hd-?rip|dvd-?rip|remux|x26[45]|h\.?\s?26[45]|hevc|10-?bit|
+    (?:tv|тв)-\d|anilibria|анилибрия|anidub|анидаб|animevost|jam\s?club|studio\s?band|shiza|субтитры|озвучка
+)(?!\w)''', re.I | re.X)
+
+
+def plain(work):
+    """The name of the anime alone: «[Release] Наруто - 05 (1080p)» -> «Наруто»."""
+    whole = ' '.join(re.sub('[<>]', '', work).split())
+    text = re.sub(r'\.(?:mkv|mp4|avi|mov|ts|webm|m4v)$', '', whole, flags=re.I)
+    text = re.sub(r'\[[^\]]*\]|\([^)]*\)|\{[^}]*\}', ' ', text)
+    text = text.replace('_', ' ')
+    if ' ' not in text.strip():
+        text = text.replace('.', ' ')
+    end = _END.search(text)
+    if end:
+        # «5 серия Наруто»: the name may also stand after the number.
+        text = text[:end.start()] if re.search(r'\w', text[:end.start()]) else _END.sub(' ', text)
+    text = ' '.join(text.split())
+    # A lone number at the end is an episode, but not in «Моб Психо 100» and «Кайдзю № 8».
+    text = re.sub(r'(?<=\w)(?:\s+[-–—]\s+\d{1,4}|(?<!кайдзю)(?<!kaiju)\s+\d{1,2})$', '', text, flags=re.I)
+    text = text.strip(' -–—,.:;|')
+    return text if re.search(r'\w', text) else whole
+
+
 def find(work):
     """Profile of a known anime by any of its names, or a neutral one built from the title."""
     data, text = load(), _key(work)
     for profile in data['titles']:
         if _matches(profile, text):
             return profile
-    name = ' '.join(work.replace('<', '').replace('>', '').split())
+    name = plain(work)
     tag = re.sub(r'[\W_]', '', name.casefold())
     own = ['#' + tag] if 1 < len(tag) <= 32 and not tag.isdigit() else []
     base = data['default']
-    return {**base, 'name': name, 'title_tags': own + base['title_tags'], 'tags': [name, *base['tags']],
-            'description': base['description'].replace('{work}', name) + (' ' + own[0] if own else '')}
+    return {**base, 'name': name, 'title_tags': own + base['title_tags'], 'tags': [name, *base['tags']]}
 
 
 def strength(text):
@@ -114,7 +143,27 @@ def mood(cues):
     return best if score[best] else 'plain'
 
 
-def describe(profile, cues, quote, number, trends=None):
+THEMES = {'fight': '#анимебитвы', 'laugh': '#анимеприколы', 'sad': '#грустноеаниме', 'love': '#романтика', 'mystery': '#мистика'}
+
+
+def hashtags(profile, cues, heroes=()):
+    """A few exact ones: the anime, who is in the scene, what it is about."""
+    named = [t for t in profile['title_tags'] if _matches(profile, _key(t)) or profile['name'] and _key(t) == _key(profile['name'])]
+    people = [t for t in heroes if not re.match(r'аниме|anime|манга|manga', t.strip(), re.I) and not _matches(profile, _key(t))]
+    theme = THEMES.get(mood(cues))
+    return few([*named[:1], *['#' + re.sub(r'[\W_]', '', t.casefold()) for t in people[:2]], *([theme] if theme else []), *named[1:2], '#аниме'])
+
+
+def few(tags):
+    """No repeats, no more than HASHTAGS, #shorts last."""
+    unique = {}
+    for tag in tags:
+        if 2 < len(tag) <= 34 and not tag[1:].isdigit() and tag.casefold() != '#shorts':
+            unique.setdefault(tag.casefold(), tag)
+    return ' '.join([*list(unique.values())[:HASHTAGS - 1], '#shorts'])
+
+
+def describe(profile, cues, quote, number, heroes=()):
     """A description of this very scene. The first line is what people see before "more"."""
     _, scenes, questions = MOODS[mood(cues)]
     # Another clip of the same episode gets another wording.
@@ -126,19 +175,7 @@ def describe(profile, cues, quote, number, trends=None):
     lines.append(f'Сцена из «{name}». {pick(scenes)}' if name else pick(scenes))
     lines.append(pick(questions) + ' Пиши в комментариях 👇')
     lines.append(pick(CALLS))
-    tags = list(profile['title_tags'])
-    for text in (trends or {}).get('tags', [])[:25]:
-        tag = '#' + re.sub(r'[\W_]', '', text)
-        if len(tag) <= 30 and not tag[1:].isdigit():
-            tags.append(tag)
-    tags += re.findall(r'#\w+', profile['description']) + ['#shorts']
-    unique = {}
-    for tag in tags:
-        unique.setdefault(tag.casefold(), tag)
-    chosen = list(unique.values())[:14]
-    if '#shorts' not in map(str.casefold, chosen):
-        chosen.append('#shorts')
-    return '\n\n'.join([*lines, ' '.join(chosen)])
+    return '\n\n'.join([*lines, hashtags(profile, cues, heroes)])
 
 
 def compose(work, cues, number=1, event='', part=None, entities='', used=None, trends=None):
@@ -164,7 +201,7 @@ def compose(work, cues, number=1, event='', part=None, entities='', used=None, t
         if len(tag) <= 80 and tag.casefold() not in {t.casefold() for t in tags} and size + len(tag) + 3 <= TAG_LIMIT:
             tags.append(tag)
             size += len(tag) + 3
-    return {'title': candidates[0], 'title_candidates': candidates, 'description': describe(profile, cues, lines[0] if lines else event.strip(), number, trends), 'tags': tags,
+    return {'title': candidates[0], 'title_candidates': candidates, 'description': describe(profile, cues, lines[0] if lines else event.strip(), number, [*people, *heard]), 'tags': tags,
             'hooks': [shout(x) for x in lines[:5]],
             'work': work, 'visibility': 'private', 'review_required': True}
 

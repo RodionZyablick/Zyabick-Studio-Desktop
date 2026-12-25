@@ -73,7 +73,7 @@ class Texts(unittest.TestCase):
         self.assertTrue(a.startswith('«Я убью тебя, враг!»'));self.assertNotEqual(a.split('\n\n')[1],b.split('\n\n')[1])
         self.assertEqual((titles.mood(fight),titles.mood(sad),titles.mood([Cue(0,1,'Ладно.')])),('fight','sad','plain'))
         self.assertNotEqual(a,titles.compose('Дандадан',fight,2)['description'])
-        self.assertLessEqual(a.count('#'),15);self.assertIn('#shorts',a)
+        self.assertLessEqual(a.count('#'),5);self.assertIn('#shorts',a)
     def test_heard_names_and_searches_lead_the_tags(self):
         tags=titles.compose('Дандадан',[Cue(0,2,'Окарун, беги!')],trends={'tags':['дандадан 3 сезон','окарун дандадан']})['tags']
         self.assertEqual(tags[0],'окарун');self.assertLess(tags.index('дандадан 3 сезон'),tags.index('аниме'))

@@ -269,11 +269,7 @@ class Trends:
     @staticmethod
     def topic(work):
         """The name people search, without the episode number from a file name."""
-        profile = titles.find(work)
-        if profile['aliases']:
-            return profile['name']
-        text = re.sub(r'\b(s\d+e?\d*|e\d+|\d+\s*(сезон|серия|season|episode)|серия|сезон|1080p?|720p?|\d+)\b', ' ', work, flags=re.I)
-        return ' '.join(re.sub(r'[\[\](){}_.-]+', ' ', text).split()) or work
+        return titles.find(work)['name'] or work
 
     def research(self, work, fresh=False, report=lambda text: None):
         topic = self.topic(work)

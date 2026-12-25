@@ -138,6 +138,12 @@ class AndroidHostTests(unittest.TestCase):
         self.desk.notify('Текст')
         self.assertEqual(self.host.calls[-1], ('alert', 'Текст'))
 
+    def test_file_name_keeps_the_title(self):
+        for title, name in (('ПРОИСХОДИТ?! 👺 #аниме', 'ПРОИСХОДИТ\uff1f! 👺 #аниме'), ('Кто: я / ты ?', 'Кто я ты\uff1f'), ('***', 'Short')):
+            self.assertEqual(android_main.file_name(title), name)
+        self.desk.keep('x.mp4', 'ЧТО?!')
+        self.assertEqual(self.host.calls[-1], ('saveVideo', 'x.mp4', 'ЧТО\uff1f!'))
+
     def test_restart_removes_stale_copies(self):
         self.pick()
         android_main.AndroidDesk(self.desk.root, self.host)

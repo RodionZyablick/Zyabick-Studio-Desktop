@@ -282,6 +282,19 @@ public final class MainActivity extends Activity {
         public void shareClip(String call, String episode, String clip) {
             share(call, episode, clip, "Short_Final.mp4");
         }
+
+        @JavascriptInterface
+        public void copyText(String call, String text) {
+            runOnUiThread(() -> {
+                String error = null;
+                try {
+                    getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("ShiroCut", text));
+                } catch (RuntimeException e) {
+                    error = "Не удалось скопировать текст.";
+                }
+                reply(call, "true", error);
+            });
+        }
     }
 
     private final class Pages extends WebViewClient {

@@ -183,6 +183,11 @@ async function showQueue(){
   title.value=r.meta.title;title.maxLength=100;title.required=true;title.spellcheck=true;desc.value=r.meta.description;desc.maxLength=5000;tags.value=(r.meta.tags||[]).join(", ");
   variants.add(new Option("Другие варианты",""));(r.meta.title_candidates||[]).forEach(x=>variants.add(new Option(x,x)));
   variants.onchange=()=>{if(variants.value){title.value=variants.value;dirty.add(r.folder);}};
+  if(!r.upload){
+   // A manual upload to YouTube needs the texts by hand.
+   const pair=node("div",null,"row");card.insertBefore(pair,row.nextSibling);
+   for(const [label,input,done] of [["Скопировать название",title,"Название скопировано."],["Скопировать описание",desc,"Описание скопировано."]]){const c=btn(label);c.onclick=wrap(async()=>{await copy(input.value);status(done);});pair.append(c);}
+  }
   form.append(field("Название",title));if(variants.length>2)form.append(variants);form.append(field("Описание",desc),field("Теги",tags));
   if(sent)[title,desc,tags,variants].forEach(x=>x.disabled=true);
   else{
@@ -199,6 +204,10 @@ async function showQueue(){
  }
 }
 
+async function copy(text){
+ if(android?.copyText)return onPhone("copyText",text);
+ try{await navigator.clipboard.writeText(text);}catch{throw Error("Не удалось скопировать. Выдели текст в «Изменить текст».");}
+}
 const size=n=>n>=1e9?(n/1e9).toFixed(1).replace(".",",")+" ГБ":Math.max(1,Math.round(n/1e6))+" МБ";
 function space(){
  $("#space").hidden=!queueData.results.length;$("#drop-source").hidden=!queueData.source_bytes;
