@@ -17,7 +17,7 @@ const uploader=$("#video"),srtInput=$("#srt"),sidecar=$("#sidecar"),stage=$("#pi
 function node(tag,text,cls){const n=document.createElement(tag);if(text!=null)n.textContent=text;if(cls)n.className=cls;return n;}
 function view(name){
  document.querySelectorAll("[data-screen]").forEach(el=>el.hidden=el.dataset.screen!==name);
- document.querySelectorAll("[data-view]").forEach(el=>el.setAttribute("aria-pressed",String(el.dataset.view===name)));
+ document.querySelectorAll("[data-view]").forEach(el=>el.setAttribute("aria-pressed",String(el.dataset.view===(name==="trends"?"channel":name))));
  scrollTo(0,0);
 }
 document.querySelectorAll("[data-view]").forEach(el=>el.onclick=()=>view(el.dataset.view));
@@ -225,13 +225,22 @@ function settings(){
  $("#claude-steps").hidden=$("#claude-field").hidden=app.writer;$("#claude-go").textContent=app.writer?"Отключить":"Подключить";$("#claude-go").className=app.writer?"quiet":"go";
  $("#vidiq-note").textContent=app.vidiq?"Подключён. Один поиск по тайтлу стоит до 15 кредитов и хранится сутки.":"Добавит к тегам частоту поиска и конкуренцию, а к трендам — самые быстрые Shorts.";
  $("#vidiq-steps").hidden=$("#vidiq-field").hidden=app.vidiq;$("#vidiq-go").textContent=app.vidiq?"Отключить":"Подключить";$("#vidiq-go").className=app.vidiq?"quiet":"go";
- const s=app.settings;$("#linked").hidden=!app.youtube;$("#connect").hidden=!!app.youtube;$("#channel-name").textContent=app.youtube?.title||"";
+ $("#claude-state").textContent=app.writer?"подключены":"";$("#vidiq-state").textContent=app.vidiq?"подключён":"";
+ $("#publishing").hidden=!app.youtube;auto.hidden=!android&&!app.youtube;$("#demo").hidden=!!android;
+ const s=app.settings;$("#auto-row").hidden=!app.youtube;$("#auto-now").checked=s.auto;$("#auto-note").textContent=plan().replace(/^./,c=>c.toUpperCase());
+ $("#linked").hidden=!app.youtube;$("#connect").hidden=!!app.youtube;$("#channel-name").textContent=app.youtube?.title||"";
  $("#save-row").hidden=!android;field$("save").checked=s.save;field$("auto").checked=s.auto;
  auto.querySelector(`[value=${s.mode}]`).checked=true;$("#times-row").hidden=s.mode!=="schedule";
  if(document.activeElement!==field$("times"))field$("times").value=s.times.join(", ");
  for(const k of ["kids","synthetic"])field$(k).value=s[k]===null?"":s[k]?"yes":"no";
  $("#mode-note").textContent={schedule:"Ролики сразу загрузятся приватно и выйдут по одному в каждое время. До выхода YouTube успеет проверить авторские права, а ты — посмотреть ролик в Studio.",now:"Ролики станут видны всем сразу после загрузки.",private:"Ролики загрузятся, но увидишь их только ты."}[s.mode];
 }
+$("#auto-now").onchange=async e=>{
+ const on=e.target.checked;
+ if(on&&needChannel()){e.target.checked=false;return;}
+ if(on&&app.settings.mode==="now"&&!confirm("Каждый собранный ролик сразу увидят все. Включить?")){e.target.checked=false;return;}
+ await save({auto:on});settings();source();
+};
 auto.onchange=async e=>{
  const n=e.target.name,v=e.target.type==="checkbox"?e.target.checked:n==="times"?e.target.value.split(/[,;\s]+/).filter(Boolean):n==="mode"?e.target.value:e.target.value===""?null:e.target.value==="yes";
  try{

@@ -62,7 +62,7 @@ val engineSources = tasks.register<Sync>("engineSources") {
     from(rootProject.file("..")) {
         include("app.py", "autocut.py", "episode.py", "studio.py", "styles.py", "titles.py", "titles.json", "youtube.py", "asr.py", "trends.py", "writer.py",
                 "fonts/*.ttf", "fonts/*.otf", "batch_upload.py",
-                "schedule_release.py", "upload_private.py", "ui/**", "demo/**")
+                "schedule_release.py", "upload_private.py", "ui/**")
     }
     into(layout.buildDirectory.dir("engine"))
     doLast {

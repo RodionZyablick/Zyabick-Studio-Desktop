@@ -28,7 +28,7 @@ const assert=require('node:assert/strict');
   page.on('pageerror',e=>errors.push(e.message));
   await page.goto(url);
   await page.locator('#deps').waitFor();
-  await page.locator('#make details summary').click();
+  for(const s of await page.locator('#make details > summary').all())await s.click();
   const video=page.locator('#video'), srt=page.locator('#srt'), make=page.locator('#make [type=submit]');
   await video.setInputFiles({name:'битое.mp4',mimeType:'video/mp4',buffer:Buffer.from('not a video')});
   assert.equal(await page.locator('[name=title]').first().inputValue(),'битое');

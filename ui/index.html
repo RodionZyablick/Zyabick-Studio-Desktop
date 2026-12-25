@@ -17,25 +17,28 @@
 <label class="switch" id="sidecar-row" hidden><span>Взять SRT рядом с видео</span><input type="checkbox" id="sidecar" data-lock></label>
 <label class="field">Тайтл<input name="title" placeholder="Например, Дандадан" maxlength="120" required></label>
 </div>
+<label class="switch" id="auto-row" hidden><span>Сразу на YouTube<small id="auto-note"></small></span><input type="checkbox" id="auto-now" data-lock></label>
 <button type="submit" data-lock class="go" id="go" disabled>Собрать Shorts</button>
 <p class="fine" id="plan-note"></p>
 <details><summary>Настройки монтажа</summary><div class="grid">
-<label class="field wide">Стиль<select name="look" id="look"><option value="zyablick">Квадрат, субтитры по словам</option><option value="classic">Вертикаль 9:16</option></select></label>
-<label class="field wide">Шрифт субтитров<select id="font"></select></label>
 <label class="field wide">Первые секунды<select id="opening"><option value="line">Сразу с сильной реплики</option><option value="teaser">Сначала лучший момент, потом сцена</option></select></label>
 <label class="switch wide"><span>Крупный заголовок в начале<small>Цепляет и без звука, исчезает через 3 секунды</small></span><input id="headline" type="checkbox"></label>
 <label class="field">Роликов, не больше<input name="limit" type="number" inputmode="numeric" min="1" max="20" value="8"></label>
 <label class="field" id="takes-row">Фрагментов в ролике<select name="takes" id="takes"><option value="0">Сам решит</option><option value="2">2</option><option value="3">3</option><option value="4">4</option></select></label>
+<details class="wide deep"><summary>Тонкая настройка</summary><div class="grid">
+<label class="field wide">Стиль<select name="look" id="look"><option value="zyablick">Квадрат, субтитры по словам</option><option value="classic">Вертикаль 9:16</option></select></label>
+<label class="field wide">Шрифт субтитров<select id="font"></select></label>
+<label class="field">Нарезка<select name="edit_style" id="edit-style"><option value="montage">Фрагменты</option><option value="continuous">Цельная сцена</option></select></label>
 <label class="field" id="seconds-row" hidden>Длина, секунд<input disabled name="seconds" type="number" inputmode="numeric" min="30" max="45" value="32"></label>
+<label class="field">Отбор сцен<select name="sensitivity"><option value="normal">Обычный</option><option value="strict">Только лучшие</option><option value="broad">Побольше</option></select></label>
 <label class="field">Общий заголовок<input name="event" maxlength="60" spellcheck="true" placeholder="Сам из реплик"></label>
 <label class="field">Начать с части<input name="part" type="number" inputmode="numeric" min="1" max="999" placeholder="Без частей"></label>
-<label class="field">Отбор сцен<select name="sensitivity"><option value="normal">Обычный</option><option value="strict">Только лучшие</option><option value="broad">Побольше</option></select></label>
-<label class="field">Нарезка<select name="edit_style" id="edit-style"><option value="montage">Фрагменты</option><option value="continuous">Цельная сцена</option></select></label>
 <label class="field">Герои через запятую<input name="entities" maxlength="200"></label>
 <label class="field" id="language-row">Язык речи<input name="language" placeholder="Авто, ru или ja"></label>
 <label class="switch wide" id="crop-row" hidden><span>Обрезать кадр по центру</span><input name="crop" type="checkbox"></label>
 <label class="switch wide"><span>Убрать звук</span><input name="mute" type="checkbox"></label>
 <button type="button" id="demo" class="quiet wide" data-lock>Запустить демо</button>
+</div></details>
 </div></details>
 <p class="fine">Нажимая «Собрать», ты подтверждаешь права на видео и звук.</p>
 </form>
@@ -49,7 +52,7 @@
 </section>
 
 <section data-screen="trends" hidden>
-<div class="head"><h1>Тренды</h1></div>
+<div class="head"><h1>Тренды</h1><button type="button" class="quiet" data-view="channel">Назад</button></div>
 <form class="search" id="trend-form"><input id="trend-title" maxlength="120" enterkeyhint="search" placeholder="Тайтл, например Дандадан" aria-label="Тайтл"><button class="go" data-lock>Найти</button></form>
 <div id="trend-empty" class="empty"><p>Покажу, что сейчас ищут и смотрят по тайтлу. При монтаже эти данные сами попадают в теги и хештеги.</p></div>
 <div id="trend-result"></div>
@@ -71,24 +74,10 @@
 <button class="go" data-lock>Войти через Google</button>
 <p class="fine">Google предупредит, что приложение не проверено. Это твой собственный проект: открой Advanced и продолжи.</p>
 </form>
-<form class="card" id="claude">
-<h2>ИИ-тексты</h2>
-<p id="claude-note"></p>
-<ol id="claude-steps"><li>Зарегистрируйся в <a href="https://platform.claude.com" target="_blank" rel="noopener noreferrer">Claude Console</a> и пополни счёт в разделе Billing.</li><li>Создай ключ в разделе <a href="https://platform.claude.com/settings/keys" target="_blank" rel="noopener noreferrer">API keys</a>.</li><li>Вставь ключ сюда. Он хранится только на этом устройстве.</li></ol>
-<label class="field" id="claude-field">Ключ<input id="claude-key" type="password" autocomplete="off" maxlength="512" placeholder="sk-ant-…"></label>
-<button class="go" id="claude-go" data-lock>Подключить</button>
-<p class="fine">В Claude уходит только текст: тайтл, реплики ролика, запросы и заголовки с YouTube. Видео остаётся у тебя.</p>
-</form>
-<form class="card" id="vidiq">
-<h2>vidIQ, по желанию</h2>
-<p id="vidiq-note"></p>
-<ol id="vidiq-steps"><li>Войди в <a href="https://app.vidiq.com" target="_blank" rel="noopener noreferrer">vidIQ</a>, подойдёт и бесплатный аккаунт.</li><li>Открой Account Settings, раздел MCP, и создай API key.</li><li>Вставь ключ сюда. Он только для чтения и хранится на этом устройстве.</li></ol>
-<label class="field" id="vidiq-field">Ключ<input id="vidiq-key" type="password" autocomplete="off" maxlength="512"></label>
-<button class="go" id="vidiq-go" data-lock>Подключить</button>
-</form>
 <div class="card" id="auto">
-<h2>Автопилот</h2>
+<h2>Публикация</h2>
 <label class="switch" id="save-row"><span>Сохранять ролики в галерею<small>Сразу после монтажа, папка Movies/ShiroCut</small></span><input type="checkbox" name="save"></label>
+<div id="publishing">
 <label class="switch"><span>Публиковать после монтажа<small>Без проверки перед отправкой</small></span><input type="checkbox" name="auto"></label>
 <div class="choice" role="radiogroup" aria-label="Как публиковать"><label><input type="radio" name="mode" value="schedule"><span>По расписанию</span></label><label><input type="radio" name="mode" value="now"><span>Сразу</span></label><label><input type="radio" name="mode" value="private"><span>Приватно</span></label></div>
 <label class="field" id="times-row">Время выхода<input name="times" inputmode="text" placeholder="12:00, 16:00, 20:00"></label>
@@ -97,13 +86,30 @@
 <label class="field">Ролики сделаны специально для детей?<select name="kids"><option value="">Выбери</option><option value="no">Нет</option><option value="yes">Да</option></select></label>
 <label class="field">Есть реалистичный контент, созданный ИИ?<select name="synthetic"><option value="">Выбери</option><option value="no">Нет</option><option value="yes">Да</option></select></label>
 </div>
+</div>
+<h2 class="extras">Дополнительно</h2>
+<details class="extra"><summary>ИИ-тексты<small id="claude-state"></small></summary>
+<form class="card" id="claude">
+<p id="claude-note"></p>
+<ol id="claude-steps"><li>Зарегистрируйся в <a href="https://platform.claude.com" target="_blank" rel="noopener noreferrer">Claude Console</a> и пополни счёт в разделе Billing.</li><li>Создай ключ в разделе <a href="https://platform.claude.com/settings/keys" target="_blank" rel="noopener noreferrer">API keys</a>.</li><li>Вставь ключ сюда. Он хранится только на этом устройстве.</li></ol>
+<label class="field" id="claude-field">Ключ<input id="claude-key" type="password" autocomplete="off" maxlength="512" placeholder="sk-ant-…"></label>
+<button class="go" id="claude-go" data-lock>Подключить</button>
+<p class="fine">В Claude уходит только текст: тайтл, реплики ролика, запросы и заголовки с YouTube. Видео остаётся у тебя.</p>
+</form></details>
+<details class="extra"><summary>vidIQ<small id="vidiq-state"></small></summary>
+<form class="card" id="vidiq">
+<p id="vidiq-note"></p>
+<ol id="vidiq-steps"><li>Войди в <a href="https://app.vidiq.com" target="_blank" rel="noopener noreferrer">vidIQ</a>, подойдёт и бесплатный аккаунт.</li><li>Открой Account Settings, раздел MCP, и создай API key.</li><li>Вставь ключ сюда. Он только для чтения и хранится на этом устройстве.</li></ol>
+<label class="field" id="vidiq-field">Ключ<input id="vidiq-key" type="password" autocomplete="off" maxlength="512"></label>
+<button class="go" id="vidiq-go" data-lock>Подключить</button>
+</form></details>
+<button type="button" class="quiet to-trends" data-view="trends">Посмотреть тренды</button>
 </section>
 </main>
 <div class="toast" id="toast" hidden><span id="progress" role="status"></span><span id="notification" role="alert"></span></div>
 <nav aria-label="Разделы">
 <button data-view="create" aria-pressed="true"><svg viewBox="0 0 24 24"><path d="M4 5h16v14H4zM10 9l5 3-5 3z"/></svg>Монтаж</button>
 <button data-view="library" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z"/></svg>Ролики</button>
-<button data-view="trends" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M4 17l5-6 4 4 7-9M15 6h5v5"/></svg>Тренды</button>
 <button data-view="channel" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M12 19V6M6 11l6-6 6 6M5 20h14"/></svg>Канал</button>
 </nav>
 </body></html>
