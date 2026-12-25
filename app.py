@@ -240,6 +240,8 @@ class Desk:
         try:takes=int(b.get('takes') or 0)
         except (ValueError,TypeError):raise ValueError('Неверное число фрагментов.')
         if takes and takes not in autocut.TAKES:raise ValueError('В ролике может быть от 2 до 4 фрагментов.')
+        skip=b.get('skip','wide')
+        if skip not in autocut.SKIPS:raise ValueError('Неизвестный размер пропусков.')
         mute=b.get('mute') is True;crop=b.get('crop') is True
         if mute and srt is None:raise ValueError('Если отключён источник звука, приложи SRT.')
         dep=self.dep()
@@ -252,7 +254,7 @@ class Desk:
             report=self.stoppable(report)
             found=self.look_around(work,report)
             try:count=episode.process(src[0],dest,work,entities,srt[0] if srt else None,lang,maximum,secs,mode,crop,mute,progress=report,edit_style=style,look=look,event=event,part=part,speech=self.speech,font=self.settings['font'],
-                trends=found,opening=self.settings['opening'],top=self.settings['headline'],write=self.author(found),takes=takes)
+                trends=found,opening=self.settings['opening'],top=self.settings['headline'],write=self.author(found),takes=takes,skip=skip)
             except autocut.Cancelled:
                 done=sum(1 for _ in self.ready(dest)) if (dest/'queue.json').is_file() else 0
                 if not done:shutil.rmtree(dest,ignore_errors=True)

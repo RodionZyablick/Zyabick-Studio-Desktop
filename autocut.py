@@ -276,17 +276,20 @@ def shots(ff, source, vid, start, length):
 
 # The channel's manual editing: two to four takes of up to 14 seconds, at least 3 seconds skipped between them.
 TAKE_MIN, TAKE_MAX, TAKE_BEST = 10.0, 14.0, 13.0
-SKIP_MIN, SKIP_MAX = 3.0, 20.0
+# Seconds left out between takes: least, most, and from where a longer jump begins to cost.
+SKIPS = {'close': (3.0, 20.0, 8.0), 'wide': (8.0, 35.0, 20.0)}
 TAKES = (2, 3, 4)
-SHORTEST = 2 * TAKE_MIN + SKIP_MIN
+SHORTEST = 2 * TAKE_MIN + SKIPS['close'][0]
 
 
-def montage_plan(duration, start, end, movement, lines, changes=(), takes=0, strength=None, avoid=()):
+def montage_plan(duration, start, end, movement, lines, changes=(), takes=0, strength=None, avoid=(), skip='close'):
     """Choose takes of one scene so that every join falls between phrases.
 
     lines: [(start, end, text)]; changes: shot changes; takes: 2-4, 0 decides by the scene.
     A scene too short for the requested number gets fewer takes.
-    avoid: [(start, end, weight)] that another version or another clip has already shown."""
+    avoid: [(start, end, weight)] that another version or another clip has already shown.
+    skip: a key of SKIPS; a video too short for wide jumps gets close ones."""
+    least, most, free = SKIPS[skip]
     first, last = math.ceil(max(0, start) * 30 - 1e-6), math.floor(min(duration, end) * 30 + 1e-6)
     lines = sorted(x for x in lines if x[0] < end + 3 and x[1] > start - 3)
     changes = sorted(x for x in changes if start <= x <= end)
@@ -393,8 +396,8 @@ def montage_plan(duration, start, end, movement, lines, changes=(), takes=0, str
     for n in TAKES:
         links = {}
         for a in {x[0] for x in options}:
-            near = [(value - questions[b] - .12 * max(0, (a - b) / 30 - 8), b) for b, (value, _) in chain.items()
-                    if SKIP_MIN - 1e-6 <= (a - b) / 30 <= SKIP_MAX]
+            near = [(value - questions[b] - .12 * max(0, (a - b) / 30 - free), b) for b, (value, _) in chain.items()
+                    if least - 1e-6 <= (a - b) / 30 <= most]
             if near:
                 links[a] = max(near)
         longer = {}
@@ -407,7 +410,9 @@ def montage_plan(duration, start, end, movement, lines, changes=(), takes=0, str
         if not chain:
             break
         value, spans = max(((v + ending(x[-1][1]), x) for v, x in chain.values()), key=lambda x: (x[0], -x[1][0][0]))
-        found[n] = (value / n + {3: .5, 4: .2}.get(n, 0), spans)
+        found[n] = (value / n + {3: 1.2, 4: 1.4}.get(n, 0), spans)
+    if not found and skip != 'close':
+        return montage_plan(duration, start, end, movement, lines, changes, takes, strength, avoid)
     if not found:
         raise ValueError('Не хватает видео хотя бы на два фрагмента.')
     count = min(takes, max(found)) if takes else max(found, key=lambda n: found[n][0])

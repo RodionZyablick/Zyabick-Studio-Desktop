@@ -100,6 +100,13 @@ function field(text,input){const n=node("label",text,"field");n.append(input);re
 function btn(text,cls="quiet"){const b=node("button",text,cls);b.type="button";b.dataset.lock="";b.disabled=busy;return b;}
 const studio=id=>"https://studio.youtube.com/video/"+encodeURIComponent(id)+"/edit";
 
+const clock=t=>{t=Math.round(t);return Math.floor(t/60)+":"+String(t%60).padStart(2,"0");};
+function pieces(spans){
+ if(!spans?.length)return "";
+ const parts=spans.map(([a,b])=>clock(a)+"–"+clock(b));
+ if(spans.length===1)return "Цельный кусок: "+parts[0];
+ return count(spans.length,"фрагмент","фрагмента","фрагментов")+" из серии: "+parts.map((p,i)=>{const gap=i?Math.round(spans[i][0]-spans[i-1][1]):0;return (i?gap>0?`, пропуск ${gap} с, `:", ":"")+p;}).join("");
+}
 async function showQueue(){
  const root=$("#clips");root.replaceChildren();$("#empty").hidden=!!selected;$("#bulk").hidden=$("#space").hidden=true;
  if(!selected)return;
@@ -115,7 +122,7 @@ async function showQueue(){
   if(!r.meta||r.reason){card.append(node("h3",r.folder.replace("Short_0","Ролик ").replace("Short_","Ролик ")),node("p",r.reason||(r.state==="rendering"?"Собирается":"Не готов"),r.reason?"warning":"state"));const x=btn("Убрать");x.onclick=wrap(async()=>{unsaved();await api("/api/delete",{episode:selected,clip:r.folder});await refresh();await showQueue();});const line=node("div",null,"row");line.append(x);card.append(line);continue;}
   const video=node("video");video.controls=true;video.preload="metadata";video.playsInline=true;video.src=media("Short_Final.mp4",r.folder)+"#t=0.1";
   const h=node("h3",r.meta.title),state=node("p",r.pending?"Загрузка прервалась в конце. Проверь ролик в Studio.":r.schedule?"Выйдет "+when(r.schedule.publish_at):r.upload?(r.upload.privacy==="public"?"Опубликован":"На канале, приватно"):r.saved?"В галерее":"Готов",r.upload?"state good":r.pending?"warning":"state");
-  card.append(video,h,state);
+  card.append(video,h,state);if(r.source_spans)card.append(node("p",pieces(r.source_spans),"state"));
   for(const w of r.warnings||[])card.append(node("p",w,"warning"));
   const row=node("div",null,"row");card.append(row);
   if(live&&!r.upload&&!r.pending){const p=btn("Опубликовать","go");publish([r.folder],p);row.append(p);}
@@ -198,7 +205,7 @@ stage.ondragover=e=>e.preventDefault();
 stage.ondrop=e=>{e.preventDefault();if(busy)return;const f=[...e.dataTransfer.files],v=f.find(x=>!/\.srt$/i.test(x.name)),s=f.find(x=>/\.srt$/i.test(x.name));if(v)picked(v,false);if(s){const d=new DataTransfer();d.items.add(s);srtInput.files=d.files;source();}};
 function shape(){
  const square=$("#look").value==="zyablick",whole=$("#edit-style").value==="continuous",seconds=make.elements.seconds;
- $("#crop-row").hidden=square;$("#takes-row").hidden=whole;$("#seconds-row").hidden=!whole;seconds.disabled=!whole;
+ $("#crop-row").hidden=square;$("#takes-row").hidden=$("#skip-row").hidden=whole;$("#seconds-row").hidden=!whole;seconds.disabled=!whole;
  $("#stage-top").textContent=(square?"1:1 · 60 к/с · ":"9:16 · 30 к/с · ")+(whole?seconds.value+" с":"фрагменты по 13 с");
 }
 $("#look").onchange=e=>{make.elements.seconds.value=e.target.value==="zyablick"?32:44;shape();};

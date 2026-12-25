@@ -44,6 +44,11 @@ class Montage(unittest.TestCase):
         self.assertEqual(len(montage_plan(30,0,30,[5]*60,[],takes=4)),2)
         self.assertEqual(len(montage_plan(23,0,23,[5]*46,[])),2)
         with self.assertRaises(ValueError):montage_plan(20,0,20,[5]*40,[])
+    def test_wide_skips(self):
+        spans=montage_plan(110,0,105,[5]*220,self.lines+[(t,t+3,'Ещё фраза.') for t in range(72,104,4)],takes=3,skip='wide')
+        self.assertEqual(len(spans),3)
+        self.assertTrue(all(8-1e-6<=b[0]-a[0]-a[1]<=35 for a,b in zip(spans,spans[1:])),spans)
+        self.assertEqual(len(montage_plan(24,0,24,[5]*48,[],skip='wide')),2)
     def test_skips_the_dull_part(self):
         spans=montage_plan(60,0,60,[15]*26+[0]*24+[15]*70,[],takes=2)
         self.assertFalse(any(a<24 and a+n>14 for a,n in spans),spans)

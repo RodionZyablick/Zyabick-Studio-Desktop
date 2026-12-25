@@ -147,8 +147,8 @@ def captions(folder,cues,style,accent,font='',top=''):
 
 def process(source,out,work,entities='',srt=None,lang='',maximum=8,target=None,
             sensitivity='normal',crop=False,mute=False,model='small',width=1080,progress=print,demo=False,edit_style='montage',
-            look='classic',event='',part=None,speech=None,font='',trends=None,opening='line',top=True,write=None,takes=0):
-    """takes: number of takes in a montage, 0 decides by the scene. A montage ignores target."""
+            look='classic',event='',part=None,speech=None,font='',trends=None,opening='line',top=True,write=None,takes=0,skip='wide'):
+    """takes: number of takes in a montage, 0 decides by the scene. skip: how much is left out between them. A montage ignores target."""
     source,out=Path(source).resolve(),Path(out).resolve()
     if not source.is_file() or not studio.clean(work):
         raise ValueError('Нужны локальный файл и название произведения.')
@@ -161,6 +161,7 @@ def process(source,out,work,entities='',srt=None,lang='',maximum=8,target=None,
         raise ValueError('Неизвестный режим монтажа.')
     montage=edit_style=='montage'
     if takes and takes not in autocut.TAKES:raise ValueError('В ролике может быть от 2 до 4 фрагментов.')
+    if skip not in autocut.SKIPS:raise ValueError('Неизвестный размер пропусков.')
     if mute and not srt:raise ValueError('Для отключённого звука понадобится SRT исходника.')
     duration,vid,audio=autocut.probe(source,autocut.binary('ffprobe'))
     if montage and duration<autocut.SHORTEST:raise ValueError(f'Для монтажа из фрагментов нужно видео от {autocut.SHORTEST:.0f} секунд.')
@@ -180,11 +181,11 @@ def process(source,out,work,entities='',srt=None,lang='',maximum=8,target=None,
         levels=autocut.loudness(autocut.binary('ffmpeg'),source,audio) if audio is not None else []
         motion=autocut.interest(motion,levels,[(c.start,c.end) for c in cues],duration)
     # A montage needs room for what is skipped between the takes.
-    windows=find_scenes(duration,motion,cues,autocut.SHORTEST,maximum,sensitivity,{2:50.,3:70.,4:90.}.get(takes,75.)) if montage else find_scenes(duration,motion,cues,target,maximum,sensitivity)
+    windows=find_scenes(duration,motion,cues,autocut.SHORTEST,maximum,sensitivity,ROOM[skip][takes]) if montage else find_scenes(duration,motion,cues,target,maximum,sensitivity)
     out.mkdir(parents=True,exist_ok=False)
     manifest={'source':source.name,'title':work,'privacy':'demo_only' if demo else 'local_only','results':[],'source_seconds':duration,'edit_style':edit_style,'look':look}
     p={'work':work,'entities':entities,'event':event,'part':part,'look':look,'width':width,'crop':crop,'mute':mute,'font':font,'opening':opening,'top':top,
-       'takes':takes,'target':target,'montage':montage,'duration':duration,'vid':vid,'audio':audio}
+       'takes':takes,'skip':skip,'target':target,'montage':montage,'duration':duration,'vid':vid,'audio':audio}
     if montage and not demo:
         # Everything remix() needs to make another version without listening to the whole video again.
         write_json(out/PROJECT,{**p,'motion':[round(x,2) for x in motion],'cues':[[c.start,c.end,c.words,c.marks] for c in cues]})
@@ -209,12 +210,14 @@ def process(source,out,work,entities='',srt=None,lang='',maximum=8,target=None,
     return ready
 
 PROJECT='project.json'
+# Seconds of a scene to choose takes from, by the number of takes.
+ROOM={'close':{0:75.,2:50.,3:70.,4:90.},'wide':{0:105.,2:65.,3:95.,4:125.}}
 
 def plan_scene(p,source,start,end,avoid=()):
     cues=p['cues'];karaoke=styles.get(p['look']).karaoke
     if p['montage']:
         changes=autocut.shots(autocut.binary('ffmpeg'),source,p['vid'],start,end-start)
-        segments=autocut.montage_plan(p['duration'],start,end,p['motion'],[(c.start,c.end,c.words) for c in cues],changes,p['takes'],titles.strength,avoid)
+        segments=autocut.montage_plan(p['duration'],start,end,p['motion'],[(c.start,c.end,c.words) for c in cues],changes,p['takes'],titles.strength,avoid,p.get('skip','close'))
     else:segments=autocut.continuous_plan(p['duration'],p['target'],start,end,p['motion'],[(c.start,c.end) for c in cues if c.start<end and c.end>start],
         [(c.start,titles.strength(c.words)) for c in cues if start<=c.start<end] if karaoke else ())
     return teaser(segments,cues) if karaoke and p['opening']=='teaser' else segments
@@ -380,6 +383,7 @@ def main():
     p.add_argument('--event',default='');p.add_argument('--part',type=int)
     p.add_argument('--sensitivity',choices=('strict','normal','broad'),default='normal')
     p.add_argument('--edit-style',choices=('continuous','montage'),default='montage')
+    p.add_argument('--skip',choices=tuple(autocut.SKIPS),default='wide')
     p.add_argument('--takes',type=int,choices=(0,*autocut.TAKES),default=0)
     p.add_argument('--crop',action='store_true');p.add_argument('--mute',action='store_true')
     p.add_argument('--rights-confirmed',action='store_true');p.add_argument('--model',default='small')

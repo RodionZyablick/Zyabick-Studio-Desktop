@@ -105,7 +105,7 @@ class DeskTests(unittest.TestCase):
     def test_job_cleanup_and_queue(self):
         src=self.import_('test.mp4',b'video')
         sub=self.import_('test.srt',b'srt')
-        def fake(src,dest,work,*args,progress,edit_style,look,event,part,speech,font,trends,opening,top,write,takes):
+        def fake(src,dest,work,*args,progress,edit_style,look,event,part,speech,font,trends,opening,top,write,takes,skip):
             self.assertEqual((look,event,part),('classic','',None))
             dest.mkdir()
             (dest/'queue.json').write_text(json.dumps({'privacy':'local_only','source':'internal','results':[]}))
@@ -127,7 +127,7 @@ class DeskTests(unittest.TestCase):
             return 0
         good={'title':'Demo','rights':True,'look':'zyablick','event':'Юта против Рю','part':'3','seconds':'','takes':'3'}
         with patch('episode.process',fake),patch.object(self.d,'dep',return_value={'ffmpeg':True,'ffprobe':True,'asr':False}):
-            for wrong in ({'look':'other'},{'part':'0'},{'part':'x'},{'seconds':'29'},{'takes':'5'},{'takes':'x'},{'event':'<b>'}):
+            for wrong in ({'look':'other'},{'part':'0'},{'part':'x'},{'seconds':'29'},{'takes':'5'},{'takes':'x'},{'skip':'x'},{'event':'<b>'}):
                 files={'video':self.import_('a.mp4',b'video'),'srt':self.import_('a.srt',b'srt')}
                 self.assertEqual(self.req('/api/process',{**good,**files,**wrong})[0],400,wrong)
             code,_,body=self.req('/api/process',{**good,**files})
