@@ -3,8 +3,10 @@ package com.zyabick.studio;
 import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.ContentResolver;
 import android.content.Intent;
 import android.content.pm.PackageManager;
@@ -78,6 +80,20 @@ public final class MainActivity extends Activity {
         message.setText("Запускаю студию…");
         root.addView(message, new FrameLayout.LayoutParams(-1, -1));
         setContentView(root);
+        String crash = ((Studio) getApplication()).takeReport();
+        if (crash == null) begin();
+        else new AlertDialog.Builder(this).setTitle("В прошлый раз приложение вылетело")
+                .setMessage("Скопируй отчёт и пришли его разработчику, по нему видна причина.\n\n" + crash.substring(0, Math.min(600, crash.length())))
+                .setPositiveButton("Скопировать", (dialog, which) ->
+                        getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("ShiroCut", crash)))
+                .setNegativeButton("Закрыть", null)
+                // Only now: a crash at start must not hide its own report.
+                .setOnDismissListener(dialog -> {
+                    if (!isFinishing() && !isDestroyed()) begin();
+                }).show();
+    }
+
+    private void begin() {
         Engine.attach(this);
         CheckJob.plan(getApplicationContext());
         Engine.start(this, (url, error) -> {

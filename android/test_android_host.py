@@ -123,6 +123,15 @@ class AndroidHostTests(unittest.TestCase):
                 time.sleep(.01)
             self.assertEqual(self.host.calls[-1], ('jobFinished', told))
 
+    def test_job_permissions_are_declared(self):
+        # Without them JobScheduler throws and the app closes at start. Lint does not notice.
+        main = Path(__file__).parent / 'app/src/main'
+        job = (main / 'java/com/zyabick/studio/CheckJob.java').read_text(encoding='utf-8')
+        manifest = (main / 'AndroidManifest.xml').read_text(encoding='utf-8')
+        for call, permission in (('setRequiredNetworkType', 'ACCESS_NETWORK_STATE'), ('setPersisted(true)', 'RECEIVE_BOOT_COMPLETED')):
+            self.assertIn(call, job)
+            self.assertIn(f'android.permission.{permission}"', manifest)
+
     def test_background_check_reaches_the_phone(self):
         with patch.object(self.desk, 'check_uploads', return_value=(1, ['x'])), patch.object(android_main, '_server', type('S', (), {'desk': self.desk})):
             self.assertEqual(android_main.check_uploads(), '1')
