@@ -45,6 +45,7 @@ public final class JobService extends Service {
         MAIN.post(() -> {
             if (!active && running != null) running.end();
         });
+        if (count == -2) return;
         String text = count < 0 ? "Монтаж не завершён. Открой приложение, чтобы увидеть причину." : "Готово роликов: " + count;
         manager(app).notify(RESULT, notification(app, "ShiroCut", text, false));
     }

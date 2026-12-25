@@ -110,6 +110,19 @@ class AndroidHostTests(unittest.TestCase):
             self.assertEqual(self.run_job(picked, succeed)['state'], 'done')
         self.assertFalse(list(self.desk.inbox.iterdir()))
 
+    def test_notifies_only_about_montages(self):
+        for result, told in (({'trends': 1}, -2), ({'count': 2}, 2), (autocut.Cancelled('x'), -2), (ValueError('x'), -1)):
+            def work(report):
+                if isinstance(result, Exception):
+                    raise result
+                return result
+            self.desk.new_job('x', work)
+            for _ in range(200):
+                if self.desk.active is None:
+                    break
+                time.sleep(.01)
+            self.assertEqual(self.host.calls[-1], ('jobFinished', told))
+
     def test_restart_removes_stale_copies(self):
         self.pick()
         android_main.AndroidDesk(self.desk.root, self.host)

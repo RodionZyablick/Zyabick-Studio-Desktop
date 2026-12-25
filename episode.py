@@ -183,6 +183,12 @@ def process(source,out,work,entities='',srt=None,lang='',maximum=8,target=None,
     windows=find_scenes(duration,motion,cues,autocut.SHORTEST,maximum,sensitivity,{2:50.,3:70.,4:90.}.get(takes,75.)) if montage else find_scenes(duration,motion,cues,target,maximum,sensitivity)
     out.mkdir(parents=True,exist_ok=False)
     manifest={'source':source.name,'title':work,'privacy':'demo_only' if demo else 'local_only','results':[],'source_seconds':duration,'edit_style':edit_style,'look':look}
+    p={'work':work,'entities':entities,'event':event,'part':part,'look':look,'width':width,'crop':crop,'mute':mute,'font':font,'opening':opening,'top':top,
+       'takes':takes,'target':target,'montage':montage,'duration':duration,'vid':vid,'audio':audio}
+    if montage and not demo:
+        # Everything remix() needs to make another version without listening to the whole video again.
+        write_json(out/PROJECT,{**p,'motion':[round(x,2) for x in motion],'cues':[[c.start,c.end,c.words,c.marks] for c in cues]})
+    p.update(motion=motion,cues=cues)
     used=set()
     def save():write_json(out/'queue.json',manifest)
     save()
@@ -190,73 +196,118 @@ def process(source,out,work,entities='',srt=None,lang='',maximum=8,target=None,
         folder=out/f'Short_{i:02d}'
         row={'folder':folder.name,'window':asdict(w),'state':'rendering'}
         manifest['results'].append(row);save()
-        progress(f'Сцена {i}/{len(windows)} · {w.start:.1f}–{w.end:.1f} с')
-        stage='нарезать исходник'
-        try:
-            cutspeech=[(c.start,c.end) for c in cues if c.start<w.end and c.end>w.start]
-            if montage:
-                changes=autocut.shots(autocut.binary('ffmpeg'),source,vid,w.start,w.end-w.start)
-                segments=autocut.montage_plan(duration,w.start,w.end,motion,[(c.start,c.end,c.words) for c in cues],changes,takes,titles.strength)
-            else:segments=autocut.continuous_plan(duration,target,w.start,w.end,motion,cutspeech,
-                [(c.start,titles.strength(c.words)) for c in cues if w.start<=c.start<w.end] if style.karaoke else ())
-            if style.karaoke and opening=='teaser':segments=teaser(segments,cues)
-            length=sum(n for _,n in segments)
-            autocut.cut(source,folder,length,w.start,'crop' if crop or style.crop else 'fit',not mute,width,progress,
-                        speech=cutspeech,segments=segments,height=height,fps=style.fps,draft=style.karaoke)
-            import csv
-            with (folder/'montage.csv').open(encoding='utf-8-sig') as f:
-                pairs=[(float(r['Source start (s)']),float(r['Source end (s)'])) for r in csv.DictReader(f)]
-            row['source_spans']=pairs
-            timed=studio.remap(cues,pairs)
-            if not timed:
-                row.update(state='needs_subtitles',reason='У выбранных фрагментов нет совпадающих реплик.')
-                save();continue
-            stage='подготовить субтитры и описание'
-            headline=''
-            if style.karaoke:
-                # Whole lines make better titles than lines cut by the edge of the clip.
-                whole=[c for c in cues if any(a-.05<=c.start and c.end<=b+.05 for a,b in pairs)]
-                share=part+i-1 if part else None
-                meta=titles.compose(work,whole,i,event,share,entities,used,trends)
-                if write:
-                    progress(f'Сцена {i}/{len(windows)} · пишу тексты')
-                    meta=write(meta,work,whole or timed,i,event,share)
-                # Captions are cut into short pieces; whole lines are needed to write the texts again.
-                meta['lines']=[[round(c.start,2),round(c.end,2),c.words] for c in whole]
-                studio.write_texts(folder,meta)
-                opened=titles._key(' '.join(c.words for c in timed if c.start<studio.HEADLINE))
-                # The words that are heard at once are already in the captions.
-                if top:headline=next((h for h in ([titles.shout(event)] if event.strip() else meta['hooks']) if titles._key(h) not in opened),'')
-            else:
-                meta=studio.metadata(folder,work,event or hook_for(timed,i,used),entities,timed)
-            captions(folder,timed,style,titles.find(work)['accent'],font,headline)
-            stage='сохранить MP4 с субтитрами'
-            burn(folder,width)
-            stage='проверить финальный MP4'
-            seconds=media_check(folder,length,width,'Short_Pending.mp4',height)
-            (folder/'Short_Pending.mp4').replace(folder/'Short_Final.mp4')
-            if style.karaoke:
-                # Large working files would only fill a phone.
-                shutil.rmtree(folder/'fonts',ignore_errors=True)
-                for used_up in folder.glob('Clip_*.mp4'):used_up.unlink()
-                (folder/'Short_Draft.mp4').unlink(missing_ok=True)
-            row.update(state='ready_for_review',title=meta['title'],seconds=seconds)
-        except Exception as exc:
-            try:
-                (folder/'Short_Pending.mp4').unlink(missing_ok=True)
-            except OSError:
-                pass
-            if isinstance(exc,OSError) and exc.errno == errno.ENOSPC:
-                reason='Недостаточно места для экспорта. Освободи место и повтори.'
-            elif isinstance(exc,autocut.MediaCommandError) and 'no space left' in str(exc).lower():
-                reason='Недостаточно места для экспорта. Освободи место и повтори.'
-            else:
-                reason=f'Не удалось {stage}. Проверь исходник, доступ к папке и свободное место.'
-            row.update(state='failed',reason=reason)
+        progress(f'Сцена {i} из {len(windows)}')
+        try:row.update(make_clip(p,source,folder,i,lambda:plan_scene(p,source,w.start,w.end),used,trends,write,lambda m:progress(f'Сцена {i} из {len(windows)} · {m}')))
+        except autocut.Cancelled:
+            # Finished clips stay, the unfinished one goes.
+            manifest['results'].pop();save()
+            shutil.rmtree(folder,ignore_errors=True)
+            raise
         save()
     ready=sum(r['state']=='ready_for_review' for r in manifest['results'])
     progress(f'Готово к проверке: {ready} из {len(windows)}. Ничего не загружено.')
     return ready
+
+PROJECT='project.json'
+
+def plan_scene(p,source,start,end,avoid=()):
+    cues=p['cues'];karaoke=styles.get(p['look']).karaoke
+    if p['montage']:
+        changes=autocut.shots(autocut.binary('ffmpeg'),source,p['vid'],start,end-start)
+        segments=autocut.montage_plan(p['duration'],start,end,p['motion'],[(c.start,c.end,c.words) for c in cues],changes,p['takes'],titles.strength,avoid)
+    else:segments=autocut.continuous_plan(p['duration'],p['target'],start,end,p['motion'],[(c.start,c.end) for c in cues if c.start<end and c.end>start],
+        [(c.start,titles.strength(c.words)) for c in cues if start<=c.start<end] if karaoke else ())
+    return teaser(segments,cues) if karaoke and p['opening']=='teaser' else segments
+
+def make_clip(p,source,folder,number,plan,used,trends,write,progress):
+    """Cut one scene and write everything about it. Returns the result for the queue."""
+    style=styles.get(p['look']);cues=p['cues'];work,event,width=p['work'],p['event'],p['width']
+    height=width*style.height//style.width;crop=p['crop'] or style.crop
+    row={};stage='нарезать исходник'
+    try:
+        segments=plan()
+        length=sum(n for _,n in segments)
+        pairs=row['source_spans']=[(round(a,3),round(a+n,3)) for a,n in segments]
+        timed=studio.remap(cues,pairs)
+        if not timed:return {**row,'state':'needs_subtitles','reason':'У выбранных фрагментов нет совпадающих реплик.'}
+        if style.karaoke:folder.mkdir()
+        else:autocut.cut(source,folder,length,segments[0][0],'crop' if crop else 'fit',not p['mute'],width,progress,segments=segments,height=height,fps=style.fps)
+        stage='подготовить субтитры и описание'
+        headline=''
+        if style.karaoke:
+            # Whole lines make better titles than lines cut by the edge of the clip.
+            whole=[c for c in cues if any(a-.05<=c.start and c.end<=b+.05 for a,b in pairs)]
+            share=p['part']+number-1 if p['part'] else None
+            meta=titles.compose(work,whole,number,event,share,p['entities'],used,trends)
+            if write:
+                progress('пишу тексты')
+                meta=write(meta,work,whole or timed,number,event,share)
+            # Captions are cut into short pieces; whole lines are needed to write the texts again.
+            meta['lines']=[[round(c.start,2),round(c.end,2),c.words] for c in whole]
+            studio.write_texts(folder,meta)
+            opened=titles._key(' '.join(c.words for c in timed if c.start<studio.HEADLINE))
+            # The words that are heard at once are already in the captions.
+            if p['top']:headline=next((h for h in ([titles.shout(event)] if event.strip() else meta['hooks']) if titles._key(h) not in opened),'')
+        else:
+            meta=studio.metadata(folder,work,event or hook_for(timed,number,used),p['entities'],timed)
+        captions(folder,timed,style,titles.find(work)['accent'],p['font'],headline)
+        stage='сохранить MP4 с субтитрами'
+        if style.karaoke:autocut.render(source,folder,segments,p['vid'],None if p['mute'] else p['audio'],width,height,style.fps,crop,'Short_Pending.mp4',lambda n:progress(f'{n}%'))
+        else:burn(folder,width)
+        stage='проверить финальный MP4'
+        seconds=media_check(folder,length,width,'Short_Pending.mp4',height)
+        (folder/'Short_Pending.mp4').replace(folder/'Short_Final.mp4')
+        shutil.rmtree(folder/'fonts',ignore_errors=True)
+        return {**row,'state':'ready_for_review','title':meta['title'],'seconds':seconds}
+    except autocut.Cancelled:raise
+    except Exception as exc:
+        try:
+            (folder/'Short_Pending.mp4').unlink(missing_ok=True)
+        except OSError:
+            pass
+        if isinstance(exc,OSError) and exc.errno==errno.ENOSPC or isinstance(exc,autocut.MediaCommandError) and 'no space left' in str(exc).lower():
+            reason='Недостаточно места для экспорта. Освободи место и повтори.'
+        else:
+            reason=f'Не удалось {stage}. Проверь исходник, доступ к папке и свободное место.'
+        return {**row,'state':'failed','reason':reason}
+
+SWAPPED=('source_spans','title','seconds')
+
+def remix(out,clip,source,trends=None,write=None,progress=print):
+    """Another version of a finished clip from the same scene. The present one stays beside it as "<clip>.old"."""
+    out=Path(out);manifest=json.loads((out/'queue.json').read_text(encoding='utf-8'));p=json.loads((out/PROJECT).read_text(encoding='utf-8'))
+    p['cues']=[studio.Cue(a,b,w,tuple(tuple(m) for m in marks)) for a,b,w,marks in p['cues']]
+    row=next(r for r in manifest['results'] if r['folder']==clip)
+    seen=row.get('seen') or [row['source_spans']]
+    # What this clip has shown weighs less than what the neighbours show.
+    avoid=[(a,b,2.5) for spans in seen for a,b in spans]+[(a,b,4) for r in manifest['results'] if r is not row for a,b in r.get('source_spans',[])]
+    start,end=max(0,row['window']['start']-20),min(p['duration'],row['window']['end']+20)
+    segments=plan_scene(p,source,start,end,avoid)
+    spans=[[round(a,3),round(a+n,3)] for a,n in segments]
+    if any(len(s)==len(spans) and all(abs(x-y)<1 for m,n in zip(s,spans) for x,y in zip(m,n)) for s in seen):raise ValueError('Других удачных вариантов в этой сцене нет.')
+    used=set()
+    for r in manifest['results']:
+        if r is not row:
+            try:used.add(titles._key(json.loads((out/r['folder']/'YouTube.json').read_text(encoding='utf-8'))['hooks'][0]))
+            except (OSError,ValueError,KeyError,IndexError):pass
+    new=out/(clip+'.new');shutil.rmtree(new,ignore_errors=True)
+    try:
+        result=make_clip(p,Path(source),new,int(clip[-2:]),lambda:segments,used,trends,write,progress)
+        if result['state']!='ready_for_review':raise ValueError(result['reason'])
+        shutil.rmtree(out/(clip+'.old'),ignore_errors=True)
+        (out/clip).replace(out/(clip+'.old'));new.replace(out/clip)
+    finally:shutil.rmtree(new,ignore_errors=True)
+    row.update({**result,'previous':{k:row[k] for k in SWAPPED},'seen':[*seen,spans]})
+    write_json(out/'queue.json',manifest)
+
+def swap(out,clip):
+    """Bring the previous version back; the present one takes its place."""
+    out=Path(out);manifest=json.loads((out/'queue.json').read_text(encoding='utf-8'))
+    row=next(r for r in manifest['results'] if r['folder']==clip);old=out/(clip+'.old')
+    if 'previous' not in row or not old.is_dir():raise ValueError('Прежнего варианта нет.')
+    (out/clip).replace(out/(clip+'.new'));old.replace(out/clip);(out/(clip+'.new')).replace(old)
+    row.update({**row['previous'],'previous':{k:row[k] for k in SWAPPED}})
+    write_json(out/'queue.json',manifest)
 
 def open_folder(p):
     if sys.platform=='win32':os.startfile(p)

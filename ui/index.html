@@ -19,6 +19,7 @@
 </div>
 <label class="switch" id="auto-row" hidden><span>Сразу на YouTube<small id="auto-note"></small></span><input type="checkbox" id="auto-now" data-lock></label>
 <button type="submit" data-lock class="go" id="go" disabled>Собрать Shorts</button>
+<button type="button" id="stop" class="quiet" hidden>Остановить</button>
 <p class="fine" id="plan-note"></p>
 <details><summary>Настройки монтажа</summary><div class="grid">
 <label class="field wide">Первые секунды<select id="opening"><option value="line">Сразу с сильной реплики</option><option value="teaser">Сначала лучший момент, потом сцена</option></select></label>
@@ -49,6 +50,7 @@
 <div class="bulk" id="bulk" hidden><p id="bulk-note"></p><button type="button" id="publish-all" class="go" data-lock></button><button type="button" id="reveal" class="quiet" data-lock></button></div>
 <div id="empty" class="empty"><svg class="cat sleepy" viewBox="0 0 64 64" aria-hidden="true"><path class="fur" d="M12.5 7.6 23 16h18l10.5-8.4C53.6 5.9 56 7 56 9.8V40c0 10-7 16-16 16H24C15 56 8 50 8 40V9.8c0-2.8 2.4-3.9 4.5-2.2z"/><path class="eye" d="M20.5 28.6v12.8c0 1.2 1.2 1.9 2.2 1.2l9-6.4c.8-.6.8-1.8 0-2.4l-9-6.4c-1-.7-2.2 0-2.2 1.2z"/><path class="eye slit" d="M44 29.5v11"/></svg><b class="caption-word">ПОКА ПУСТО</b><p>Собери первую серию, и ролики появятся здесь.</p><button type="button" id="to-create" class="quiet">К монтажу</button></div>
 <div id="clips"></div>
+<div class="space" id="space" hidden><p class="fine" id="space-note"></p><button type="button" id="drop-source" class="quiet" data-lock>Удалить исходник</button><button type="button" id="drop-episode" class="quiet bad" data-lock>Удалить серию</button></div>
 </section>
 
 <section data-screen="trends" hidden>

@@ -60,6 +60,8 @@ class Desk:
         self.jobs={}
         self.lock=threading.RLock()
         self.active=None
+        self.can_stop=False
+        self.sources=self.root/'.sources'
         self.api=None
         self.channel=None
         self.can_schedule=False
@@ -120,7 +122,7 @@ class Desk:
     def state(self):
         with self.lock:
             return {'settings':self.settings,'vidiq':bool(self.trends.key),'writer':bool(self.writer.key),'fonts':{k:v.family for k,v in self.fonts.items()},
-                    'speech':{'ready':self.speech.ready(),'possible':self.speech.possible(),'size':self.speech.download_size()},'youtube':self.account.channel,'dependencies':self.dep(),'active':self.active,'jobs':self.jobs.copy(),
+                    'speech':{'ready':self.speech.ready(),'possible':self.speech.possible(),'size':self.speech.download_size()},'youtube':self.account.channel,'dependencies':self.dep(),'active':self.active,'can_stop':self.can_stop,'jobs':self.jobs.copy(),
                     'queues':[x.name for x in sorted(self.root.glob('Episode_*'),reverse=True) if EP.fullmatch(x.name) and (x/'queue.json').is_file()][:80],
                     'channel':{'id':self.channel['id'],'title':self.channel['snippet']['title'],'can_schedule':self.can_schedule} if self.channel else None}
 
@@ -135,12 +137,20 @@ class Desk:
                 if fp.is_file() and fp.resolve().parent==q:r[key]=read_json(fp)
             r['pending']=(q/'upload-pending.json').exists()
             if 'meta' in r:r['warnings']=titles.warnings(r['meta'])
+            r['previous']='previous' in r and (p/(r['folder']+'.old')).is_dir()
+            r.pop('seen',None)
+        source=self.source_of(p)
+        info['remix']=source is not None
+        # Only a copy inside the program takes the user's space.
+        info['source_bytes']=source.stat().st_size if source and source.parent==self.sources else 0
+        info['bytes']=sum(f.stat().st_size for f in p.rglob('*') if f.is_file())
         return info
 
     def import_file(self,stream,length,filename):
         ext=Path(filename).suffix.lower()
         if ext not in EXT or not 0<length<=(1024*1024 if ext=='.json' else MAX_SRT_BYTES if ext=='.srt' else 8*GB):
             raise ValueError('Формат или размер файла не поддерживается.')
+        if length>shutil.disk_usage(self.root).free-64*1024**2:self.forget_source()
         if length>shutil.disk_usage(self.root).free-64*1024**2:raise ValueError('Недостаточно свободного места.')
         ident=secrets.token_hex(12)
         # The source name is never used as a path.
@@ -165,6 +175,7 @@ class Desk:
             jid=secrets.token_hex(6)
             self.jobs[jid]={'state':'running','message':label}
             self.active=jid
+            autocut.allow()
         def update(s):
             with self.lock:self.jobs[jid]={'state':'running','message':str(s)}
         def work():
@@ -174,7 +185,7 @@ class Desk:
                 final={'state':'done','message':'Готово','result':result}
                 done=True
             except Exception as e:
-                final={'state':'failed','message':public_error(e)}
+                final={'state':'failed','message':public_error(e),**({'stopped':True} if isinstance(e,autocut.Cancelled) else {})}
             finally:
                 for item in cleanup:
                     if not done and item in keep_on_failure:
@@ -187,7 +198,7 @@ class Desk:
                         try:value[0].unlink(missing_ok=True)
                         except OSError:pass
             with self.lock:
-                self.jobs[jid]=final;self.active=None
+                self.jobs[jid]=final;self.active=None;self.can_stop=False
         threading.Thread(target=work,daemon=True).start()
         return jid
 
@@ -238,13 +249,20 @@ class Desk:
         def workfn(report):
             if subtitle_source=='adjacent' and adjacent_srt(src[0])!=srt[0]:
                 raise ValueError('SRT рядом с видео недоступен. Выбери другой файл субтитров.')
+            report=self.stoppable(report)
             found=self.look_around(work,report)
-            count=episode.process(src[0],dest,work,entities,srt[0] if srt else None,lang,maximum,secs,mode,crop,mute,progress=report,edit_style=style,look=look,event=event,part=part,speech=self.speech,font=self.settings['font'],
+            try:count=episode.process(src[0],dest,work,entities,srt[0] if srt else None,lang,maximum,secs,mode,crop,mute,progress=report,edit_style=style,look=look,event=event,part=part,speech=self.speech,font=self.settings['font'],
                 trends=found,opening=self.settings['opening'],top=self.settings['headline'],write=self.author(found),takes=takes)
+            except autocut.Cancelled:
+                done=sum(1 for _ in self.ready(dest)) if (dest/'queue.json').is_file() else 0
+                if not done:shutil.rmtree(dest,ignore_errors=True)
+                raise autocut.Cancelled('Монтаж остановлен.'+(f' Готовые ролики остались: {done}.' if done else ''))
+            self.unstoppable()
             data=read_json(dest/'queue.json')
             data['source']=src[1]
             data['subtitle_source']=subtitle_source
             episode.write_json(dest/'queue.json',data)
+            self.keep_source(key,dest)
             done=self.after(dest,report)
             if self.writer.key and self.writer.problem:
                 done['notice']=' '.join(x for x in (done.get('notice'),'Часть текстов собрана по шаблону: '+self.writer.problem) if x)
@@ -252,6 +270,96 @@ class Desk:
                     'partial':sum(row.get('state') in {'failed','needs_subtitles'} for row in data['results'])}
         return self.new_job('Анализирую видео…',workfn,[x for x in [key,srtkey] if x],
                             keep_on_failure=(key,) if key in self.native_inputs else ())
+
+    # A montage can be stopped until its clips begin to leave the program.
+    def stoppable(self,report):
+        with self.lock:self.can_stop=True
+        def tell(text):
+            autocut.check()
+            report(text)
+        return tell
+    def unstoppable(self):
+        with self.lock:
+            autocut.check()
+            self.can_stop=False
+    def stop(self,b):
+        with self.lock:
+            if not self.active or not self.can_stop:raise ValueError('Сейчас нечего останавливать.')
+            autocut.stop()
+
+    # The last video stays, so that a clip can be made again in another way.
+    def keep_source(self,key,dest):
+        path=dest/episode.PROJECT
+        if not path.is_file():return
+        with self.lock:video=self.inputs.get(key,(None,))[0];native=key in self.native_inputs
+        if video is None:return
+        if native:episode.write_json(dest/'source.json',{'path':str(video)})
+        else:
+            self.forget_source()
+            try:
+                self.sources.mkdir(exist_ok=True)
+                if shutil.disk_usage(self.root).free>GB:os.replace(video,self.sources/(dest.name+video.suffix))
+            except OSError:pass
+    def forget_source(self,b=None):
+        if b is not None and self.active:raise ValueError('Дождись завершения текущей задачи.')
+        if self.sources.is_dir():
+            for p in self.sources.iterdir():p.unlink(missing_ok=True)
+    def source_of(self,dest):
+        if not (dest/episode.PROJECT).is_file():return None
+        try:return next(p for p in self.sources.glob(dest.name+'.*') if p.is_file())
+        except StopIteration:pass
+        try:path=Path(read_json(dest/'source.json')['path'])
+        except (OSError,ValueError,KeyError):return None
+        return path if path.is_file() else None
+    def unsent(self,b):
+        q=self.clip(b.get('episode'),b.get('clip'))
+        if any((q/f).exists() for f in ('upload-receipt.json','upload-pending.json')):raise ValueError('Ролик уже отправлен на YouTube, менять его нельзя.')
+        return q
+    def remix(self,b):
+        q=self.unsent(b);dest=q.parent;source=self.source_of(dest)
+        if source is None:raise ValueError('Исходника этой серии уже нет. Собери её заново.')
+        def run(report):
+            report=self.stoppable(report)
+            found=self.look_around(read_json(dest/'queue.json')['title'],report)
+            episode.remix(dest,q.name,source,found,self.author(found),lambda m:report('Новый вариант · '+m))
+            self.unstoppable()
+            done={'episode':dest.name,'count':1}
+            if self.settings['save']:
+                try:self.save_clip(q,read_json(q/'YouTube.json'))
+                except Exception as e:done['notice']='Не удалось сохранить в галерею: '+public_error(e)
+            return done
+        return self.new_job('Ищу другой вариант',run)
+    def swap(self,b):
+        q=self.unsent(b)
+        with self.lock:
+            if self.active:raise ValueError('Дождись завершения текущей задачи.')
+            episode.swap(q.parent,q.name)
+    def delete(self,b):
+        """Remove a clip or a whole episode from the program. The gallery and YouTube keep their copies."""
+        with self.lock:
+            if self.active:raise ValueError('Дождись завершения текущей задачи.')
+            dest=self.ep(b.get('episode'))
+            if b.get('clip') is None:gone=[p for p in dest.glob('Short_*') if p.is_dir()]
+            else:gone=[self.clip(b['episode'],b['clip'],ready=False)]
+            # The time of a clip that is not out yet stays taken.
+            times=[]
+            for q in gone:
+                try:times.append(read_json(q/'publish-receipt.json')['publish_at'])
+                except (OSError,ValueError,KeyError):pass
+            if times:episode.write_json(self.root/'.taken.json',[*self.taken(),*times][-300:])
+            data=read_json(dest/'queue.json')
+            data['results']=[] if b.get('clip') is None else [r for r in data['results'] if r['folder']!=b['clip']]
+            if data['results']:
+                episode.write_json(dest/'queue.json',data)
+                for q in gone:
+                    shutil.rmtree(q);shutil.rmtree(q.with_name(q.name+'.old'),ignore_errors=True)
+            else:
+                shutil.rmtree(dest)
+                if self.sources.is_dir():
+                    for p in self.sources.glob(dest.name+'.*'):p.unlink(missing_ok=True)
+    def taken(self):
+        try:return [x for x in read_json(self.root/'.taken.json') if isinstance(x,str)]
+        except (OSError,ValueError,TypeError):return []
 
     # Automation: what happens to finished clips without another tap.
     def open_url(self,url):webbrowser.open(url)
@@ -377,7 +485,7 @@ class Desk:
         if None in (s['kids'],s['synthetic']):raise ValueError('Ответь на вопросы YouTube о роликах на вкладке «Канал».')
         batch=[(f,m) for f,m in self.ready(dest,clips) if not (f/'upload-receipt.json').exists() and not (f/'upload-pending.json').exists()]
         if not batch:raise ValueError('Нет новых роликов для публикации.')
-        taken=[]
+        taken=self.taken()
         for p in self.root.glob('Episode_*/Short_*/publish-receipt.json'):
             try:taken.append(read_json(p)['publish_at'])
             except (OSError,ValueError,KeyError):continue
@@ -586,7 +694,7 @@ class Handler(BaseHTTPRequestHandler):
             methods={'/api/process':d.process,'/api/demo':d.demo,'/api/reveal':d.reveal,'/api/edit':d.edit,'/api/connect':d.connect,
                      '/api/upload':d.upload,'/api/schedule':d.schedule,'/api/settings':d.configure,
                      '/api/youtube':d.yt_connect,'/api/youtube/forget':d.yt_disconnect,'/api/publish':d.publish,'/api/retry':d.retry,'/api/speech':d.learn_speech,
-                     '/api/vidiq':d.vidiq,'/api/claude':d.claude,'/api/trends':d.explore,'/api/rewrite':d.rewrite}
+                     '/api/vidiq':d.vidiq,'/api/claude':d.claude,'/api/trends':d.explore,'/api/rewrite':d.rewrite,'/api/stop':d.stop,'/api/remix':d.remix,'/api/swap':d.swap,'/api/delete':d.delete,'/api/forget-source':d.forget_source}
             if u.path not in methods:raise FileNotFoundError('Действие не найдено.')
             return self.send_json({'job':methods[u.path](b)})
         except (BrokenPipeError,ConnectionResetError):pass

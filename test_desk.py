@@ -223,6 +223,40 @@ class MediaEndToEnd(unittest.TestCase):
         cuts=[t for span in spans for t in span]
         self.assertFalse([t for t in cuts for c in studio.read_srt(source/'source.srt') if c.start+.05<t<c.end-.05])
 
+    def montage(self,**extra):
+        demo=Path(os.environ['ZYABICK_TEST_FIXTURE'])
+        body={'video':self.import_('a.mp4',(demo/'source.mp4').read_bytes()),'srt':self.import_('a.srt',(demo/'source.srt').read_bytes()),'title':'Дандадан','rights':True,'look':'zyablick','limit':2,**extra}
+        with patch.object(self.d.trends,'research',return_value=None):
+            code,_,b=self.req('/api/process',body);self.assertEqual(code,200,b)
+            return json.loads(b)['job']
+    @unittest.skipUnless(os.getenv('ZYABICK_TEST_FIXTURE'),'Set ZYABICK_TEST_FIXTURE to a local fixture folder')
+    def test_another_version_swap_and_delete(self):
+        with patch.object(self.d.trends,'research',return_value=None):
+            name=self.wait(self.montage(limit=1))['result']['episode']
+            queue=lambda:json.loads(self.req('/api/queue?episode='+name)[2])
+            first=queue();self.assertTrue(first['remix']);self.assertGreater(first['source_bytes'],0);self.assertFalse(list(self.d.inbox.iterdir()))
+            old=first['results'][0]['source_spans'];clip={'episode':name,'clip':CLIP}
+            job=self.wait(json.loads(self.req('/api/remix',clip)[2])['job']);self.assertEqual(job['state'],'done',job)
+        new=queue()['results'][0]
+        self.assertNotEqual(new['source_spans'],old);self.assertTrue(new['previous'])
+        total=sum(b-a for a,b in new['source_spans']);self.assertAlmostEqual(episode.media_check(self.root/name/CLIP,total,1080,height=1080),total,delta=.05)
+        self.assertEqual(self.req('/api/swap',clip)[0],200);self.assertEqual(queue()['results'][0]['source_spans'],old)
+        self.assertEqual(sorted(p.name for p in (self.root/name).iterdir() if p.is_dir()),[CLIP,CLIP+'.old'])
+        when='2030-01-01T10:00:00Z';(self.root/name/CLIP/'publish-receipt.json').write_text(json.dumps({'publish_at':when}))
+        self.assertEqual(self.req('/api/delete',clip)[0],200)
+        self.assertFalse((self.root/name).exists());self.assertFalse(list(self.d.sources.iterdir()));self.assertEqual(self.d.taken(),[when])
+    @unittest.skipUnless(os.getenv('ZYABICK_TEST_FIXTURE'),'Set ZYABICK_TEST_FIXTURE to a local fixture folder')
+    def test_stop_leaves_nothing_half_made(self):
+        self.assertEqual(self.req('/api/stop',{})[0],400)
+        job=self.montage()
+        for _ in range(400):
+            if '%' in self.d.state()['jobs'][job]['message']:break
+            time.sleep(.02)
+        began=time.time();self.assertEqual(self.req('/api/stop',{})[0],200)
+        done=self.wait(job);self.assertLess(time.time()-began,3)
+        self.assertEqual((done['state'],done.get('stopped')),('failed',True),done);self.assertIn('остановлен',done['message'])
+        self.assertFalse(list(self.root.glob('Episode_*')));self.assertFalse(self.d.can_stop)
+        autocut.allow()
     @unittest.skipUnless(os.getenv('ZYABICK_TEST_FIXTURE'),'Set ZYABICK_TEST_FIXTURE to a local fixture folder')
     def test_actual_media_through_http(self):
         source=Path(os.environ['ZYABICK_TEST_FIXTURE'])

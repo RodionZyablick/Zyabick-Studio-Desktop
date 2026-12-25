@@ -12,6 +12,7 @@ import autocut
 # Some file providers return a name without an extension.
 MIME_EXT = {'video/mp4': '.mp4', 'video/x-matroska': '.mkv', 'video/quicktime': '.mov', 'video/webm': '.webm',
             'video/x-msvideo': '.avi', 'video/avi': '.avi', 'video/mp2t': '.ts', 'video/x-m4v': '.m4v'}
+QUIET = -2  # Nothing to tell about: trends, texts, a job the user has stopped.
 VIDEO = app.EXT - {'.srt', '.json'}
 FONTS = """<?xml version="1.0"?>
 <!DOCTYPE fontconfig SYSTEM "fonts.dtd">
@@ -85,14 +86,17 @@ class AndroidDesk(app.Desk):
             def tell(message):
                 report(message)
                 self.host.jobProgress(str(message))
-            count = None
+            count = -1
             self.host.jobStarted(label)
             try:
                 result = fn(tell)
-                count = result.get('count')
+                count = result.get('count', QUIET)
                 return result
+            except autocut.Cancelled:
+                count = QUIET
+                raise
             finally:
-                self.host.jobFinished(-1 if count is None else count)
+                self.host.jobFinished(count)
         # Picked files are private copies: keep them for a retry, delete them after success.
         keep = tuple(keep_on_failure) + tuple(x for x in cleanup if x in (self.picked, self.subtitles))
         return super().new_job(label, work, cleanup, keep)

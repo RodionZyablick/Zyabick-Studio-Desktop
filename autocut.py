@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import tempfile
 import threading
 from datetime import datetime
 import sys
@@ -38,11 +39,58 @@ class MediaCommandError(RuntimeError):
     pass
 
 
-def run(cmd, path=None, env=None):
-    proc = subprocess.run(cmd, cwd=path, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=FLAGS)
-    if proc.returncode:
-        raise MediaCommandError(proc.stderr.decode('utf-8', errors='replace').strip()[-1800:] or 'Ошибка обработки видео.')
-    return proc.stdout
+class Cancelled(Exception):
+    pass
+
+
+# One job runs at a time, so one flag and the programs of that job are enough.
+_stop, _programs, _guard = threading.Event(), set(), threading.Lock()
+
+
+def stop():
+    """End the current FFmpeg or speech program and refuse to start the next one."""
+    with _guard:
+        _stop.set()
+        for program in _programs:
+            program.kill()
+
+
+def allow():
+    _stop.clear()
+
+
+def check():
+    if _stop.is_set():
+        raise Cancelled('Монтаж остановлен.')
+
+
+def run(cmd, path=None, env=None, tell=None):
+    """Output of a program. tell(line) gets every line at once instead."""
+    with tempfile.TemporaryFile() as errors:
+        with _guard:
+            check()
+            proc = subprocess.Popen(cmd, cwd=path, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=errors, creationflags=FLAGS)
+            _programs.add(proc)
+        try:
+            if tell:
+                for line in proc.stdout:
+                    tell(line)
+                out = b''
+            else:
+                out = proc.stdout.read()
+            proc.wait()
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            proc.stdout.close()
+            with _guard:
+                _programs.discard(proc)
+        if proc.returncode:
+            check()
+            errors.seek(0)
+            raise MediaCommandError(errors.read().decode('utf-8', errors='replace').strip()[-1800:] or 'Ошибка обработки видео.')
+    return out
 
 
 def probe(source, ffprobe):
@@ -233,11 +281,12 @@ TAKES = (2, 3, 4)
 SHORTEST = 2 * TAKE_MIN + SKIP_MIN
 
 
-def montage_plan(duration, start, end, movement, lines, changes=(), takes=0, strength=None):
+def montage_plan(duration, start, end, movement, lines, changes=(), takes=0, strength=None, avoid=()):
     """Choose takes of one scene so that every join falls between phrases.
 
     lines: [(start, end, text)]; changes: shot changes; takes: 2-4, 0 decides by the scene.
-    A scene too short for the requested number gets fewer takes."""
+    A scene too short for the requested number gets fewer takes.
+    avoid: [(start, end, weight)] that another version or another clip has already shown."""
     first, last = math.ceil(max(0, start) * 30 - 1e-6), math.floor(min(duration, end) * 30 + 1e-6)
     lines = sorted(x for x in lines if x[0] < end + 3 and x[1] > start - 3)
     changes = sorted(x for x in changes if start <= x <= end)
@@ -328,10 +377,11 @@ def montage_plan(duration, start, end, movement, lines, changes=(), takes=0, str
             length = (b - a) / 30
             if not TAKE_MIN - 1e-6 <= length <= TAKE_MAX + 1e-6:
                 continue
+            seen = sum(weight * max(0., min(b / 30, y) - max(a / 30, x)) for x, y, weight in avoid) / length
             best = max((power(w) for x, y, w in lines if a / 30 <= x + .05 and y <= b / 30 + .05), default=0)
             spoken = sum(max(0., min(b / 30, y) - max(a / 30, x)) for x, y in merged) / length
             options.append((a, b, 2 * min(2, moved(a / 30, b / 30) / usual) + 4 * min(.65, spoken) + .5 * best
-                            - .6 * max(0, abs(length - TAKE_BEST) - 1) - cost - costs[b]))
+                            - .6 * max(0, abs(length - TAKE_BEST) - 1) - cost - costs[b] - seen))
     # The best chain of n takes for every possible end of the last one.
     chain = {}
     for a, b, value in options:
@@ -364,9 +414,40 @@ def montage_plan(duration, start, end, movement, lines, changes=(), takes=0, str
     return [(a / 30, (b - a) / 30) for a, b in found[count][1]]
 
 
-def cut(source, output, target=44, start=None, mode='fit', keep_audio=True, width=1080, inform=print, speech=(), segments=None, height=None, fps=30, draft=False):
-    # draft: the result is encoded once more with captions, so make it quick and nearly lossless.
-    quality = ['-preset', 'ultrafast', '-crf', '12'] if draft else ['-preset', 'fast', '-crf', '20']
+def framing(width, height, crop):
+    if crop:
+        return f'scale={width}:{height}:force_original_aspect_ratio=increase:force_divisible_by=2,crop={width}:{height}'
+    return f'scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2'
+
+
+def render(source, folder, segments, vid, audio, width, height, fps, crop, name, tell=lambda percent: None):
+    """Cut, join and burn Short.ass in one pass: faster than three encodes, and nothing is lost between them."""
+    inputs, chains = [], []
+    for n, (start, length) in enumerate(segments):
+        inputs += ['-ss', f'{start:.6f}', '-t', f'{length + 1:.6f}', '-i', str(source)]
+        chains.append(f'[{n}:{vid}]{framing(width, height, crop)},setsar=1,fps={fps}:start_time=0,tpad=stop_mode=clone:stop_duration=2,'
+                      f'trim=end_frame={round(length * fps)},setpts=PTS-STARTPTS[v{n}]')
+        sound = f'[{n}:{audio}]aresample=48000:async=1:first_pts=0,' if audio is not None else 'anullsrc=r=48000:cl=stereo,'
+        fade = f',afade=t=in:d=0.05,afade=t=out:st={length - .15:.6f}:d=0.15' if len(segments) > 1 else ''
+        chains.append(f'{sound}aformat=sample_fmts=fltp:channel_layouts=stereo,apad,atrim=end_sample={round(length * 48000)},asetpts=PTS-STARTPTS{fade}[a{n}]')
+    fonts = ':fontsdir=fonts' if (Path(folder) / 'fonts').is_dir() else ''
+    chains.append(''.join(f'[v{n}][a{n}]' for n in range(len(segments))) + f'concat=n={len(segments)}:v=1:a=1[joined][a]')
+    chains.append(f'[joined]ass=Short.ass{fonts}[v]')
+    total, shown = sum(n for _, n in segments), [-2]
+
+    def progress(line):
+        if line.startswith(b'out_time_us=') and line[12:].strip().isdigit():
+            percent = min(99, int(int(line[12:]) / 1e4 / total))
+            if percent >= shown[0] + 2:
+                shown[0] = percent
+                tell(percent)
+    run([binary('ffmpeg'), '-v', 'error', '-nostdin', '-progress', 'pipe:1', *inputs, '-filter_complex', ';'.join(chains), '-map', '[v]', '-map', '[a]',
+         '-map_metadata', '-1', '-map_chapters', '-1', '-c:v', 'libx264', '-preset', 'fast', '-crf', '19', '-threads', '4', '-pix_fmt', 'yuv420p',
+         '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', name], folder, tell=progress)
+
+
+def cut(source, output, target=44, start=None, mode='fit', keep_audio=True, width=1080, inform=print, speech=(), segments=None, height=None, fps=30):
+    quality = ['-preset', 'fast', '-crf', '20']
     source = Path(source).resolve()
     ff, fp = binary('ffmpeg'), binary('ffprobe')
     if not source.is_file():
@@ -387,10 +468,7 @@ def cut(source, output, target=44, start=None, mode='fit', keep_audio=True, widt
     output = Path(output).resolve()
     output.mkdir(parents=True, exist_ok=False)
     h = height or width * 16 // 9
-    if mode == 'crop':
-        vf = f'scale={width}:{h}:force_original_aspect_ratio=increase:force_divisible_by=2,crop={width}:{h}'
-    else:
-        vf = f'scale={width}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad={width}:{h}:(ow-iw)/2:(oh-ih)/2'
+    vf = framing(width, h, mode == 'crop')
     # Joins without clicks: every take fades in quickly and out a little longer, so music does not break off.
     soft = lambda length: f',afade=t=in:d=0.05,afade=t=out:st={length-.15:.6f}:d=0.15' if len(segments) > 1 else ''
     names = []
@@ -414,7 +492,7 @@ def cut(source, output, target=44, start=None, mode='fit', keep_audio=True, widt
         for name, (t, length) in zip(names, segments):
             writer.writerow([name, f'{t:.3f}', f'{t+length:.3f}', f'{length:.3f}'])
     if len(names)==1:
-        (output/names[0]).replace(output/'Short_Draft.mp4') if draft else shutil.copyfile(output/names[0],output/'Short_Draft.mp4')
+        shutil.copyfile(output/names[0],output/'Short_Draft.mp4')
         return output
     inputs = [x for name in names for x in ('-i', name)]
     vf_join = ''.join(f'[{i}:v][{i}:a]' for i in range(len(names))) + f'concat=n={len(names)}:v=1:a=1[v][a]'
