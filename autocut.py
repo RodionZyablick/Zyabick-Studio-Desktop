@@ -93,6 +93,29 @@ def run(cmd, path=None, env=None, tell=None):
     return out
 
 
+COMMENTARY = re.compile(r'comment|коммент', re.I)
+SIGNS = re.compile(r'sign|song|forced|надпис|форс|песн|karaoke|караоке', re.I)
+
+
+def tag(stream, name):
+    return next((str(v) for k, v in stream.get('tags', {}).items() if k.lower() == name), '')
+
+
+def russian(stream):
+    return tag(stream, 'language').lower() in ('ru', 'rus', 'ru-ru') or bool(re.search(r'\brus|русск', tag(stream, 'title'), re.I))
+
+
+def own_subtitles(source, ffprobe, audio):
+    """Number of the full Russian subtitles inside the file, or None.
+    They are for another language's voices: under a Russian dub the words on screen must be the words that are heard."""
+    streams = json.loads(run([ffprobe, '-v', 'error', '-show_streams', '-of', 'json', str(source)])).get('streams', [])
+    voice = next((s for s in streams if s['index'] == audio), None)
+    if voice and (russian(voice) or tag(voice, 'language').lower() in ('', 'und')):
+        return None
+    return next((s['index'] for s in streams if s.get('codec_type') == 'subtitle' and s.get('codec_name') in ('ass', 'ssa', 'subrip', 'mov_text', 'webvtt')
+                 and russian(s) and not s.get('disposition', {}).get('forced') and not SIGNS.search(tag(s, 'title'))), None)
+
+
 def probe(source, ffprobe):
     try:
         data = json.loads(run([ffprobe, '-v', 'error', '-show_streams', '-show_format', '-of', 'json', str(source)]))
@@ -101,7 +124,9 @@ def probe(source, ffprobe):
     vid = next((s for s in data.get('streams', []) if s.get('codec_type') == 'video' and not s.get('disposition', {}).get('attached_pic')), None)
     if vid is None:
         raise ValueError('В файле нет видеодорожки.')
-    audio = next((s for s in data['streams'] if s.get('codec_type') == 'audio'), None)
+    # Releases often carry the original first and the Russian voices second.
+    audio = max((s for s in data['streams'] if s.get('codec_type') == 'audio'), default=None, key=lambda s: (
+        not COMMENTARY.search(tag(s, 'title')), russian(s), s.get('disposition', {}).get('default', 0), -s['index']))
     duration = next((float(v) for v in (vid.get('duration'), data['format'].get('duration')) if v not in (None, 'N/A')), 0)
     if not math.isfinite(duration) or duration <= 0:
         raise ValueError('Не удалось определить длительность видео.')

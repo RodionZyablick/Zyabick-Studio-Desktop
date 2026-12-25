@@ -259,6 +259,24 @@ class MediaEndToEnd(unittest.TestCase):
         self.assertAlmostEqual(next(i for i,v in enumerate(gray) if v>127)/60,1.5,delta=.05)
         self.assertAlmostEqual(next(i for i,v in enumerate(pcm) if abs(v)>3000)/8000,1.5,delta=.05)
     @unittest.skipUnless(os.getenv('ZYABICK_TEST_FIXTURE'),'Set ZYABICK_TEST_FIXTURE to a local fixture folder')
+    def test_russian_voices_and_subtitles_inside_the_file(self):
+        ff,fp=autocut.binary('ffmpeg'),autocut.binary('ffprobe');signs=self.root/'signs.srt';full=self.root/'full.ass'
+        signs.write_text('1\n00:00:01,000 --> 00:00:02,000\nВЫВЕСКА\n',encoding='utf-8')
+        event=lambda a,b,style,text:f'Dialogue: 0,0:00:{a:05.2f},0:00:{b:05.2f},{style},,0,0,0,,{text}\n'
+        full.write_text('[Script Info]\nScriptType: v4.00+\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize\nStyle: Default,Arial,40\nStyle: Signs,Arial,40\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n'
+            +event(3,4,'Default',r'{\i1}Стой, кто{\i0}\Nидёт?')+event(3,9,'Signs','Аптека')+event(5,6,'Default',r'{\pos(10,20)}Дверь')+event(1,2,'Default','Привет.'),encoding='utf-8')
+        def make(name,*languages):
+            out=self.root/name;args=[]
+            for i,l in enumerate(languages):args+=['-map','1:a',f'-metadata:s:a:{i}','language='+l]
+            autocut.run([ff,'-v','error','-y','-f','lavfi','-i','color=s=64x64:d=10','-f','lavfi','-i','sine=d=10','-i',str(signs),'-i',str(full),'-map','0:v',*args,'-map','2','-map','3',
+                '-metadata:s:s:0','language=rus','-metadata:s:s:0','title=Надписи','-metadata:s:s:1','language=rus','-c:v','libx264','-c:a','aac','-c:s','copy',str(out)]);return out
+        both=make('both.mkv','jpn','rus');self.assertEqual(autocut.probe(both,fp)[2],2);self.assertIsNone(autocut.own_subtitles(both,fp,2))
+        japanese=make('jp.mkv','jpn');audio=autocut.probe(japanese,fp)[2];inside=autocut.own_subtitles(japanese,fp,audio);self.assertEqual(inside,3)
+        cues=studio.read_ass(autocut.run([ff,'-v','error','-i',str(japanese),'-map',f'0:{inside}','-f','ass','-']))
+        self.assertEqual([(round(c.start,1),round(c.end,1),c.words) for c in cues],[(1,2,'Привет.'),(3,4,'Стой, кто идёт?')])
+        old=self.root/'old.srt';old.write_bytes('1\r\n00:00:01,000 --> 00:00:02,000\r\nПривет, это я.\r\n\r\n2\r\n00:00:03,000 --> 00:00:04,000\r\nЗдравствуй.\r\n'.encode('cp1251'))
+        self.assertEqual([c.words for c in studio.read_srt(old)],['Привет, это я.','Здравствуй.'])
+    @unittest.skipUnless(os.getenv('ZYABICK_TEST_FIXTURE'),'Set ZYABICK_TEST_FIXTURE to a local fixture folder')
     def test_voice_over_and_back(self):
         with patch.object(self.d.trends,'research',return_value=None):name=self.wait(self.montage(limit=1))['result']['episode']
         q=self.root/name/CLIP;final=q/'Short_Final.mp4';clip={'episode':name,'clip':CLIP};before=final.read_bytes();ff=autocut.binary('ffmpeg')

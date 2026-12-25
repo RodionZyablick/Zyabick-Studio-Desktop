@@ -96,7 +96,7 @@ class Speech:
         finally:
             archive.unlink(missing_ok=True)
 
-    def words(self, video, report=print):
+    def words(self, video, report=print, audio=None):
         """[(start, end, word with its punctuation)] for the whole video."""
         if not self.ready():
             raise SpeechError('Распознавание речи ещё не установлено.')
@@ -105,7 +105,7 @@ class Speech:
         with tempfile.TemporaryDirectory(dir=self.folder) as temporary:
             work = Path(temporary)
             sound = work / 'all.wav'
-            autocut.run([autocut.binary('ffmpeg'), '-v', 'error', '-nostdin', '-i', str(video), '-vn', '-map', '0:a:0', '-ac', '1',
+            autocut.run([autocut.binary('ffmpeg'), '-v', 'error', '-nostdin', '-i', str(video), '-vn', '-map', '0:a:0' if audio is None else f'0:{audio}', '-ac', '1',
                          '-ar', str(RATE), '-c:a', 'pcm_s16le', str(sound)])
             with wave.open(str(sound), 'rb') as w:
                 total = w.getnframes()
@@ -139,8 +139,8 @@ class Speech:
             raise SpeechError('Движок речи вернул неполный ответ. Повтори монтаж.')
         return answers
 
-    def cues(self, video, report=print):
-        return phrases(self.words(video, report))
+    def cues(self, video, report=print, audio=None):
+        return phrases(self.words(video, report, audio))
 
 
 def cuts(w):

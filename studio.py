@@ -18,6 +18,44 @@ class Cue:
     marks: tuple = ()  # (start, end, word) when the time of every word is known
 
 STAMP = re.compile(r"(\d+):(\d{2}):(\d{2})[,.](\d{3})")
+def decode(raw):
+    """Text of a subtitle file. Old Russian ones are in Windows-1251."""
+    if raw[:2] in (b'\xff\xfe', b'\xfe\xff'):
+        return raw.decode('utf-16')
+    try:
+        return raw.decode('utf-8-sig')
+    except UnicodeDecodeError:
+        try:
+            s = raw.decode('cp1251')
+        except UnicodeDecodeError:
+            s = ''
+        # Another encoding read as this one gives few ordinary Russian letters.
+        if len(re.findall('[а-яё]', s)) < .6 * max(1, len(re.findall(r'[^\W\d_]', s))):
+            raise
+        return s
+
+
+def read_ass(raw):
+    """Spoken lines of ASS subtitles, without songs, signs and drawings."""
+    def sec(t):
+        h, m, s = t.split(':')
+        return int(h) * 3600 + int(m) * 60 + float(s)
+    out, fields = [], []
+    for row in raw.decode('utf-8', 'replace').splitlines():
+        if row.startswith('Format:'):
+            fields = [x.strip().lower() for x in row[7:].split(',')]
+        elif row.startswith('Dialogue:') and 'text' in fields:
+            x = dict(zip(fields, row[9:].split(',', len(fields) - 1)))
+            text = x.get('text', '')
+            if autocut.SIGNS.search(x.get('style', '') + ' ' + x.get('name', '')) or re.search(r'\\(pos|move|p[1-9]|k[fo]?\d)', text):
+                continue
+            text = ' '.join(re.sub(r'\{[^}]*\}|<[^>]+>', '', text).replace('\\N', ' ').replace('\\n', ' ').replace('\\h', ' ').split())
+            a, b = sec(x['start']), sec(x['end'])
+            if b > a and text:
+                out.append((a, b, text))
+    return [Cue(*x) for x in sorted(set(out))]
+
+
 def read_srt(path):
     def sec(t):
         m = STAMP.fullmatch(t)
@@ -26,7 +64,7 @@ def read_srt(path):
         h, m, s, ms = map(int, m.groups())
         return h * 3600 + m * 60 + s + ms / 1000
     try:
-        s = Path(path).read_text(encoding="utf-8-sig")
+        s = decode(Path(path).read_bytes()).replace('\r\n', '\n').replace('\r', '\n')
     except UnicodeDecodeError as exc:
         raise ValueError("SRT не в UTF-8. Пересохрани субтитры в кодировке UTF-8 и выбери их снова.") from exc
     out = []
