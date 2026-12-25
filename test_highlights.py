@@ -58,3 +58,19 @@ class Montage(unittest.TestCase):
     def test_teaser_keeps_takes_whole(self):
         spans=[(0.,13.),(20.,13.)]
         self.assertEqual(episode.teaser(spans,[Cue(24,26,'Кто ты такой?!')])[1:],spans)
+    def test_ends_on_a_strong_line(self):
+        lines=[(t,t+2.8,'Просто обычные слова.') for t in range(0,60,3)]
+        lines[13]=(39,41.8,'Кто ты такой?!')
+        spans=montage_plan(60,0,60,[5]*120,lines,takes=2,strength=titles.strength);self.check(spans,lines)
+        self.assertTrue(41.8<=sum(spans[-1])<=42.1 or any(-.05<=39-a<=.7 for a,_ in spans),spans)
+    def test_loud_moment_is_chosen(self):
+        level=[-30]*160
+        for i in range(80,132):level[i]=-15
+        hot=autocut.interest([5]*160,level,[],80);self.assertGreater(hot[100],hot[20]+5)
+        spans=montage_plan(80,0,80,hot,[],takes=2)
+        self.assertGreater(sum(max(0,min(a+n,66)-max(a,40)) for a,n in spans),18,spans)
+    def test_song_is_not_a_scene(self):
+        lines=[(t,t+3) for t in range(0,60,4)]+[(t,t+3) for t in range(150,900,4)]
+        hot=autocut.interest([20]*1800,[],lines,900)
+        self.assertEqual(set(hot[130:290]),{0});self.assertEqual(hot[40],20);self.assertEqual(hot[1000],20)
+        self.assertEqual(autocut.interest([20]*400,[],lines[:15],200)[200],20)

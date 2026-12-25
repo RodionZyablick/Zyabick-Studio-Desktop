@@ -182,6 +182,39 @@ def continuous_plan(duration, target, start, end, movement, speech, lead=()):
     return [(max(starts,key=rank)/30,float(target))]
 
 
+def loudness(ff, source, audio):
+    """Sound level in dB for every step of scan(). Empty when the sound cannot be measured."""
+    try:
+        raw = run([ff, '-v', 'error', '-nostdin', '-i', str(source), '-map', f'0:{audio}', '-vn', '-af',
+                   f'aresample=8000:async=1:first_pts=0,aformat=channel_layouts=mono,asetnsamples={8000 // FPS},astats=metadata=1:reset=1,'
+                   'ametadata=mode=print:key=lavfi.astats.Overall.RMS_level:file=-', '-f', 'null', '-'])
+    except MediaCommandError:
+        return []
+    return [max(-90., float(x)) if x != b'nan' else -90. for x in re.findall(rb'RMS_level=(-?[\d.]+|-?inf|nan)', raw)]
+
+
+def interest(movement, levels, lines, duration):
+    """Movement plus shouts, blows and music peaks; the opening and ending songs count as nothing.
+
+    lines: [(start, end)] of speech."""
+    result = [float(x) for x in movement]
+    heard = sorted(x for x in levels if x > -60)
+    if heard:
+        usual = heard[len(heard) // 2]
+        for i, level in enumerate(levels[:len(result)]):
+            # Sound twice as loud as usual (6 dB) weighs as much as lively movement.
+            result[i] += 5 * min(2., max(0., level - usual) / 6)
+    if duration >= 600:
+        at = 0.
+        for a, b in [*sorted(lines), (duration, duration)]:
+            # A song of an episode takes about 90 seconds, without a single line.
+            if 75 <= a - at <= 115:
+                for i in range(round(at * FPS), min(len(result), round(a * FPS))):
+                    result[i] = 0.
+            at = max(at, b)
+    return result
+
+
 def shots(ff, source, vid, start, length):
     """Times when the picture changes to another shot. Without them the plan still works from speech."""
     try:
@@ -262,6 +295,20 @@ def montage_plan(duration, start, end, movement, lines, changes=(), takes=0, str
         t = frame / 30
         return max((.6 * (1 + max(0, min(3, round(strength(w) if strength else 0)))) for a, _, w in lines if -.05 <= a - t <= .7), default=0)
 
+    def power(text):
+        return max(0, min(3, strength(text))) if strength else 0
+
+    def waiting(frame):
+        """Seconds of nothing at the start of a take: no line and no action."""
+        t = frame / 30
+        delay = max(0, min((max(0, x[0] - t) for x in lines if x[1] > t + .1), default=4) - 1)
+        return .3 * min(3, delay) if moved(t, t + 2) < usual else 0
+
+    def ending(frame):
+        """The last words stay with the viewer: a question or a shout makes them want more."""
+        t = frame / 30
+        return max((.5 * (1 + power(w)) for _, b, w in lines if -.05 <= t - b <= .7), default=0)
+
     grid = set(range(first, last + 1, 30)) | {last}
     begins, ends = set(grid), set(grid)
     for a, b, _ in lines:
@@ -276,13 +323,14 @@ def montage_plan(duration, start, end, movement, lines, changes=(), takes=0, str
     costs = {f: leave(f) for f in ends}
     options = []
     for a in sorted(begins):
-        cost = enter(a)
+        cost = enter(a) + waiting(a)
         for b in ends:
             length = (b - a) / 30
             if not TAKE_MIN - 1e-6 <= length <= TAKE_MAX + 1e-6:
                 continue
+            best = max((power(w) for x, y, w in lines if a / 30 <= x + .05 and y <= b / 30 + .05), default=0)
             spoken = sum(max(0., min(b / 30, y) - max(a / 30, x)) for x, y in merged) / length
-            options.append((a, b, 2 * min(2, moved(a / 30, b / 30) / usual) + 4 * min(.65, spoken)
+            options.append((a, b, 2 * min(2, moved(a / 30, b / 30) / usual) + 4 * min(.65, spoken) + .5 * best
                             - .6 * max(0, abs(length - TAKE_BEST) - 1) - cost - costs[b]))
     # The best chain of n takes for every possible end of the last one.
     chain = {}
@@ -308,7 +356,7 @@ def montage_plan(duration, start, end, movement, lines, changes=(), takes=0, str
         chain = longer
         if not chain:
             break
-        value, spans = max(chain.values(), key=lambda x: (x[0], -x[1][0][0]))
+        value, spans = max(((v + ending(x[-1][1]), x) for v, x in chain.values()), key=lambda x: (x[0], -x[1][0][0]))
         found[n] = (value / n + {3: .5, 4: .2}.get(n, 0), spans)
     if not found:
         raise ValueError('Не хватает видео хотя бы на два фрагмента.')
@@ -343,8 +391,8 @@ def cut(source, output, target=44, start=None, mode='fit', keep_audio=True, widt
         vf = f'scale={width}:{h}:force_original_aspect_ratio=increase:force_divisible_by=2,crop={width}:{h}'
     else:
         vf = f'scale={width}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad={width}:{h}:(ow-iw)/2:(oh-ih)/2'
-    # Joins without clicks: every take fades in and out for a few hundredths of a second.
-    soft = lambda length: f',afade=t=in:d=0.04,afade=t=out:st={length-.04:.6f}:d=0.04' if len(segments) > 1 else ''
+    # Joins without clicks: every take fades in quickly and out a little longer, so music does not break off.
+    soft = lambda length: f',afade=t=in:d=0.05,afade=t=out:st={length-.15:.6f}:d=0.15' if len(segments) > 1 else ''
     names = []
     for n, (t, length) in enumerate(segments, 1):
         inform(f'Вырезаю фрагмент {n}/{len(segments)} с {t:.2f} с…')

@@ -175,6 +175,10 @@ def process(source,out,work,entities='',srt=None,lang='',maximum=8,target=None,
         motion=autocut.scan(autocut.binary('ffmpeg'),source,vid,0,duration)
     except autocut.MediaCommandError as exc:
         raise ValueError('Видео открылось, но не удалось прочитать кадры. Попробуй другую копию исходника.') from exc
+    if montage:
+        progress('Слушаю, где накал…')
+        levels=autocut.loudness(autocut.binary('ffmpeg'),source,audio) if audio is not None else []
+        motion=autocut.interest(motion,levels,[(c.start,c.end) for c in cues],duration)
     # A montage needs room for what is skipped between the takes.
     windows=find_scenes(duration,motion,cues,autocut.SHORTEST,maximum,sensitivity,{2:50.,3:70.,4:90.}.get(takes,75.)) if montage else find_scenes(duration,motion,cues,target,maximum,sensitivity)
     out.mkdir(parents=True,exist_ok=False)
