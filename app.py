@@ -247,6 +247,7 @@ class Desk:
         if takes and takes not in autocut.TAKES:raise ValueError('В ролике может быть от 2 до 4 фрагментов.')
         skip=b.get('skip','wide')
         if skip not in autocut.SKIPS:raise ValueError('Неизвестный размер пропусков.')
+        fresh=b.get('fresh') is not False
         mute=b.get('mute') is True;crop=b.get('crop') is True
         if mute and srt is None:raise ValueError('Если отключён источник звука, приложи SRT.')
         dep=self.dep()
@@ -258,9 +259,12 @@ class Desk:
                 raise ValueError('SRT рядом с видео недоступен. Выбери другой файл субтитров.')
             report=self.stoppable(report)
             found=self.look_around(work,report)
+            ident=episode.fingerprint(src[0]);shown=self.shown().get(ident,[]) if fresh else []
+            if shown:report('Эта серия уже была, ищу новые моменты')
             try:count=episode.process(src[0],dest,work,entities,srt[0] if srt else None,lang,maximum,secs,mode,crop,mute,progress=report,edit_style=style,look=look,event=event,part=part,speech=self.speech,font=self.settings['font'],
-                trends=found,opening=self.settings['opening'],top=self.settings['headline'],write=self.author(found),takes=takes,skip=skip)
+                trends=found,opening=self.settings['opening'],top=self.settings['headline'],write=self.author(found),takes=takes,skip=skip,shown=shown)
             except autocut.Cancelled:
+                self.remember(dest,ident)
                 done=sum(1 for _ in self.ready(dest)) if (dest/'queue.json').is_file() else 0
                 if not done:shutil.rmtree(dest,ignore_errors=True)
                 raise autocut.Cancelled('Монтаж остановлен.'+(f' Готовые ролики остались: {done}.' if done else ''))
@@ -268,9 +272,13 @@ class Desk:
             data=read_json(dest/'queue.json')
             data['source']=src[1]
             data['subtitle_source']=subtitle_source
+            data['source_id']=ident
             episode.write_json(dest/'queue.json',data)
+            self.remember(dest,ident)
             self.keep_source(key,dest)
             done=self.after(dest,report)
+            if mode!='strict' and 0<len(data['results'])<maximum:
+                done['notice']=' '.join(x for x in (done.get('notice'),f'Просил {maximum}, но в этом видео хватило места только на {len(data["results"])}.') if x)
             if self.writer.key and self.writer.problem:
                 done['notice']=' '.join(x for x in (done.get('notice'),'Часть текстов собрана по шаблону: '+self.writer.problem) if x)
             return {**done,'episode':dest.name,'count':count,
@@ -293,6 +301,21 @@ class Desk:
         with self.lock:
             if not self.active or not self.can_stop:raise ValueError('Сейчас нечего останавливать.')
             autocut.stop()
+
+    # What earlier clips of every video have shown, so that the next montage takes other moments.
+    def shown(self):
+        try:return {k:[(float(a),float(b)) for a,b in v] for k,v in read_json(self.root/'.shown.json').items()}
+        except (OSError,ValueError,TypeError,AttributeError):return {}
+    def remember(self,dest,ident=None):
+        try:
+            data=read_json(dest/'queue.json');ident=ident or data.get('source_id')
+            if not ident:return
+            have=self.shown();spans=have.pop(ident,[])
+            for r in data['results']:
+                if r['state']=='ready_for_review':spans+=[tuple(x) for one in r.get('seen') or [r['source_spans']] for x in one]
+            if spans:have[ident]=sorted(set(spans))
+            episode.write_json(self.root/'.shown.json',dict(list(have.items())[-100:]))
+        except (OSError,ValueError,KeyError,TypeError):pass
 
     # The last video stays, so that a clip can be made again in another way.
     def keep_source(self,key,dest):
@@ -330,6 +353,7 @@ class Desk:
             found=self.look_around(read_json(dest/'queue.json')['title'],report)
             episode.remix(dest,q.name,source,found,self.author(found),lambda m:report('Новый вариант · '+m))
             self.unstoppable()
+            self.remember(dest)
             done={'episode':dest.name,'count':1}
             if self.settings['save']:
                 try:self.save_clip(q,read_json(q/'YouTube.json'))

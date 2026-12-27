@@ -24,7 +24,7 @@
 <details><summary>Настройки монтажа</summary><div class="grid">
 <label class="field wide">Первые секунды<select id="opening"><option value="line">Сразу с сильной реплики</option><option value="teaser">Сначала лучший момент, потом сцена</option></select></label>
 <label class="switch wide"><span>Крупный заголовок в начале<small>Цепляет и без звука, исчезает через 3 секунды</small></span><input id="headline" type="checkbox"></label>
-<label class="field">Роликов, не больше<input name="limit" type="number" inputmode="numeric" min="1" max="20" value="8"></label>
+<label class="field">Сколько роликов<input name="limit" type="number" inputmode="numeric" min="1" max="20" value="8"></label>
 <label class="field" id="takes-row">Фрагментов в ролике<select name="takes" id="takes"><option value="0">Сам решит</option><option value="2">2</option><option value="3">3</option><option value="4">4</option></select></label>
 <label class="field wide" id="skip-row">Пропуски между фрагментами<select name="skip"><option value="wide">Большие, от 8 секунд</option><option value="close">Короткие, от 3 секунд</option></select></label>
 <details class="wide deep"><summary>Тонкая настройка</summary><div class="grid">
@@ -32,11 +32,12 @@
 <label class="field wide">Шрифт субтитров<select id="font"></select></label>
 <label class="field">Нарезка<select name="edit_style" id="edit-style"><option value="montage">Фрагменты</option><option value="continuous">Цельная сцена</option></select></label>
 <label class="field" id="seconds-row" hidden>Длина, секунд<input disabled name="seconds" type="number" inputmode="numeric" min="30" max="45" value="32"></label>
-<label class="field">Отбор сцен<select name="sensitivity"><option value="normal">Обычный</option><option value="strict">Только лучшие</option><option value="broad">Побольше</option></select></label>
+<label class="field">Отбор сцен<select name="sensitivity"><option value="normal">Сколько выбрано</option><option value="strict">Только лучшие, можно меньше</option></select></label>
 <label class="field">Общий заголовок<input name="event" maxlength="60" spellcheck="true" placeholder="Сам из реплик"></label>
 <label class="field">Начать с части<input name="part" type="number" inputmode="numeric" min="1" max="999" placeholder="Без частей"></label>
 <label class="field">Герои через запятую<input name="entities" maxlength="200"></label>
 <label class="field" id="language-row">Язык речи<input name="language" placeholder="Авто, ru или ja"></label>
+<label class="switch wide"><span>Новые моменты при повторе<small>Если эта серия уже была, беру другие места</small></span><input name="fresh" type="checkbox" checked></label>
 <label class="switch wide" id="crop-row" hidden><span>Обрезать кадр по центру</span><input name="crop" type="checkbox"></label>
 <label class="switch wide"><span>Убрать звук</span><input name="mute" type="checkbox"></label>
 <button type="button" id="demo" class="quiet wide" data-lock>Запустить демо</button>

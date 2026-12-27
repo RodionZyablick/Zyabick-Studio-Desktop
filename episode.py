@@ -3,7 +3,7 @@ from argparse import ArgumentParser
 from bisect import bisect_right
 from dataclasses import asdict,dataclass
 from datetime import datetime
-import array, errno, json, math, os, queue, re, shutil, statistics, subprocess, sys, threading, unicodedata
+import array, errno, hashlib, json, math, os, queue, re, shutil, statistics, subprocess, sys, threading, unicodedata
 from pathlib import Path
 import asr
 import autocut
@@ -23,8 +23,11 @@ def quantile(x,q):
     a=sorted(x)
     return a[int((len(a)-1)*q)] if a else 0.
 
-def find_scenes(duration,moves,cues,target=44,maximum=8,sensitivity='normal',width=60.):
-    """Deterministic, non-overlapping windows; maximum is not a quota."""
+def find_scenes(duration,moves,cues,target=44,maximum=8,sensitivity='normal',width=60.,tight=None,shown=()):
+    """The best `maximum` windows that do not overlap; fewer only if the video has no more room.
+
+    'strict' keeps just the scenes that stand out. tight: how narrow a window may get so that all of them fit.
+    shown: [(start,end)] of earlier clips of this video; fresh places win over them."""
     n=len(moves)
     width=min(width,math.floor(duration*30)/30)
     if width < target or not 1<=maximum<=20:
@@ -54,35 +57,72 @@ def find_scenes(duration,moves,cues,target=44,maximum=8,sensitivity='normal',wid
         i=min(n,max(0,round(a*fps)));j=min(n,max(i,round(b*fps)))
         return (offsets[j]-offsets[i])/max(1,j-i)
 
-    last=max(0,duration-width)
-    grid=sorted(set([float(s) for s in range(0,int(last)+1,2)]+[last]))
-    options=[]
-    for start in grid:
-        end=start+width
-        m=avg(start,end)
-        hits=max(avg(start+i*(width/3),start+(i+1)*(width/3)) for i in range(3))
-        speech=max(0.,(spoken(end)-spoken(start))/width)
-        # Reward dialogue and sustained action; isolated flashes barely move the window mean.
-        score=.62*m+.38*hits+min(.70,speech)*10
-        options.append(Window(start,end,score,m,speech))
-    floor={'strict':5.2,'normal':3.1,'broad':1.8}[sensitivity]
+    strict=sensitivity=='strict'
+    # Neither a word nor a movement: a song of the opening, a black screen.
+    empty=[0]
+    for i in range(n):empty.append(empty[-1]+(motion[i]<=.01 and spoken((i+1)/fps)-spoken(i/fps)<=0))
+
+    def windows(width):
+        last=max(0,duration-width)
+        for start in sorted(set([float(s) for s in range(0,int(last)+1,2)]+[last])):
+            end=start+width
+            m=avg(start,end)
+            hits=max(avg(start+i*(width/3),start+(i+1)*(width/3)) for i in range(3))
+            speech=max(0.,(spoken(end)-spoken(start))/width)
+            i,j=min(n,round(start*fps)),min(n,round(end*fps))
+            if not strict and (len(moves) and empty[j]-empty[i]>.4*(j-i) or merged and speech<.05):continue
+            seen=sum(max(0.,min(end,b)-max(start,a)) for a,b in shown)
+            # Reward dialogue and sustained action; isolated flashes barely move the window mean.
+            yield Window(start,end,.62*m+.38*hits+min(.70,speech)*10-12*min(1.,seen/32),m,speech)
+
+    if strict:return standouts(list(windows(width)),maximum)
+    # Room to choose from inside every scene, but not so much that the scenes take the whole video.
+    tight=min(width,max(target,tight or target))
+    width=max(tight,min(width,.7*(n-empty[-1])/fps/maximum))
+    while True:
+        chosen=best_set(list(windows(width)),maximum)
+        if len(chosen)==maximum or width<=tight:return chosen
+        width=max(tight,width*.85)
+
+def standouts(options,maximum):
+    """Only the scenes that are clearly above the rest of the video."""
     base=statistics.median(w.score for w in options)
     ceiling=max(w.score for w in options)
-    spread=ceiling-base
-    if ceiling<floor:
-        return []
-    if spread<.7 and len(options)>1:
+    if ceiling<5.2:return []
+    if ceiling-base<.7 and len(options)>1:
         # No distinct peak: keep one representative rather than arbitrarily slicing a steady input.
         return [max(options,key=lambda w:(w.score,-w.start))]
-    relative={'strict':.59,'normal':.42,'broad':.18}[sensitivity]
-    gate=max(floor,base+spread*relative)
+    gate=max(5.2,base+(ceiling-base)*.59)
     chosen=[]
     for w in sorted(options,key=lambda w:(-w.score,w.start)):
-        if w.score<gate:break
-        if all(w.end<=p.start+.001 or w.start>=p.end-.001 for p in chosen):
-            chosen.append(w)
-            if len(chosen)==maximum:break
+        if w.score<gate or len(chosen)==maximum:break
+        if all(w.end<=p.start+.001 or w.start>=p.end-.001 for p in chosen):chosen.append(w)
     return sorted(chosen,key=lambda w:w.start)
+
+def best_set(options,maximum):
+    """`maximum` windows in a row with the highest total score, or as many as fit."""
+    ends=[w.end for w in options]
+    before=[bisect_right(ends,w.start+.001) for w in options]
+    chain=[(0.,None)]*(len(options)+1)
+    for _ in range(maximum):
+        longer=[None]
+        for i,w in enumerate(options):
+            old=chain[before[i]]
+            new=(old[0]+w.score,(w,old[1])) if old else None
+            longer.append(max((x for x in (longer[-1],new) if x),key=lambda x:x[0],default=None))
+        if longer[-1] is None:break
+        chain=longer
+    chosen=[];link=chain[-1][1]
+    while link:chosen.append(link[0]);link=link[1]
+    return chosen[::-1]
+
+def fingerprint(source):
+    """Tells one video from another without reading all of it."""
+    size=Path(source).stat().st_size;digest=hashlib.sha256(str(size).encode())
+    with open(source,'rb') as f:
+        for at in (0,size//2,max(0,size-2**20)):
+            f.seek(at);digest.update(f.read(2**20))
+    return digest.hexdigest()[:24]
 
 def hook_for(cues,scene_no,used):
     options=[]
@@ -147,8 +187,9 @@ def captions(folder,cues,style,accent,font='',top=''):
 
 def process(source,out,work,entities='',srt=None,lang='',maximum=8,target=None,
             sensitivity='normal',crop=False,mute=False,model='small',width=1080,progress=print,demo=False,edit_style='montage',
-            look='classic',event='',part=None,speech=None,font='',trends=None,opening='line',top=True,write=None,takes=0,skip='wide'):
-    """takes: number of takes in a montage, 0 decides by the scene. skip: how much is left out between them. A montage ignores target."""
+            look='classic',event='',part=None,speech=None,font='',trends=None,opening='line',top=True,write=None,takes=0,skip='wide',shown=()):
+    """takes: number of takes in a montage, 0 decides by the scene. skip: how much is left out between them. A montage ignores target.
+    shown: [(start,end)] of this video in earlier montages, to be avoided."""
     source,out=Path(source).resolve(),Path(out).resolve()
     if not source.is_file() or not studio.clean(work):
         raise ValueError('Нужны локальный файл и название произведения.')
@@ -183,9 +224,10 @@ def process(source,out,work,entities='',srt=None,lang='',maximum=8,target=None,
         levels=autocut.loudness(autocut.binary('ffmpeg'),source,audio) if audio is not None else []
         motion=autocut.interest(motion,levels,[(c.start,c.end) for c in cues],duration)
     # A montage needs room for what is skipped between the takes.
-    windows=find_scenes(duration,motion,cues,autocut.SHORTEST,maximum,sensitivity,ROOM[skip][takes]) if montage else find_scenes(duration,motion,cues,target,maximum,sensitivity)
+    windows=find_scenes(duration,motion,cues,autocut.SHORTEST,maximum,sensitivity,ROOM[skip][takes],TIGHT[skip][takes],shown) if montage else find_scenes(duration,motion,cues,target,maximum,sensitivity,shown=shown)
     out.mkdir(parents=True,exist_ok=False)
-    manifest={'source':source.name,'title':work,'privacy':'demo_only' if demo else 'local_only','results':[],'source_seconds':duration,'edit_style':edit_style,'look':look}
+    manifest={'source':source.name,'title':work,'privacy':'demo_only' if demo else 'local_only','results':[],'source_seconds':duration,'edit_style':edit_style,'look':look,'wanted':maximum}
+    avoid=[(a,b,4) for a,b in shown]
     p={'work':work,'entities':entities,'event':event,'part':part,'look':look,'width':width,'crop':crop,'mute':mute,'font':font,'opening':opening,'top':top,
        'takes':takes,'skip':skip,'target':target,'montage':montage,'duration':duration,'vid':vid,'audio':audio}
     if montage and not demo:
@@ -200,7 +242,7 @@ def process(source,out,work,entities='',srt=None,lang='',maximum=8,target=None,
         row={'folder':folder.name,'window':asdict(w),'state':'rendering'}
         manifest['results'].append(row);save()
         progress(f'Сцена {i} из {len(windows)}')
-        try:row.update(make_clip(p,source,folder,i,lambda:plan_scene(p,source,w.start,w.end),used,trends,write,lambda m:progress(f'Сцена {i} из {len(windows)} · {m}')))
+        try:row.update(make_clip(p,source,folder,i,lambda:plan_scene(p,source,w.start,w.end,avoid),used,trends,write,lambda m:progress(f'Сцена {i} из {len(windows)} · {m}')))
         except autocut.Cancelled:
             # Finished clips stay, the unfinished one goes.
             manifest['results'].pop();save()
@@ -214,6 +256,8 @@ def process(source,out,work,entities='',srt=None,lang='',maximum=8,target=None,
 PROJECT='project.json'
 # Seconds of a scene to choose takes from, by the number of takes.
 ROOM={'close':{0:75.,2:50.,3:70.,4:90.},'wide':{0:105.,2:65.,3:95.,4:125.}}
+# The least that still leaves a choice, when many clips are wanted from one video.
+TIGHT={'close':{0:45.,2:38.,3:45.,4:50.},'wide':{0:55.,2:42.,3:55.,4:65.}}
 
 def plan_scene(p,source,start,end,avoid=()):
     cues=p['cues'];karaoke=styles.get(p['look']).karaoke
@@ -358,7 +402,7 @@ def gui():
     fields=[('source','Локальный видеофайл',''),('out','Папка экспорта',str(Path.home()/'Zyabick-Exports')),
             ('work','Аниме / фильм / сериал',''),('entities','Персонажи (необязательно)',''),
             ('srt','SRT исходника (необязательно)',''),('lang','Язык речи (ru / ja / пусто = авто)',''),
-            ('maximum','Макс. роликов, не квота','8'),('target','Секунд на один ролик','44'),
+            ('maximum','Сколько роликов','8'),('target','Секунд на один ролик','44'),
             ('sensitivity','Отбор сцен','normal')]
     values={k:tk.StringVar(value=d) for k,_,d in fields}
     def choose(k):

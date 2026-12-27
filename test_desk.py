@@ -105,7 +105,7 @@ class DeskTests(unittest.TestCase):
     def test_job_cleanup_and_queue(self):
         src=self.import_('test.mp4',b'video')
         sub=self.import_('test.srt',b'srt')
-        def fake(src,dest,work,*args,progress,edit_style,look,event,part,speech,font,trends,opening,top,write,takes,skip):
+        def fake(src,dest,work,*args,progress,edit_style,look,event,part,speech,font,trends,opening,top,write,takes,skip,shown):
             self.assertEqual((look,event,part),('classic','',None))
             dest.mkdir()
             (dest/'queue.json').write_text(json.dumps({'privacy':'local_only','source':'internal','results':[]}))
@@ -229,6 +229,15 @@ class MediaEndToEnd(unittest.TestCase):
         with patch.object(self.d.trends,'research',return_value=None):
             code,_,b=self.req('/api/process',body);self.assertEqual(code,200,b)
             return json.loads(b)['job']
+    @unittest.skipUnless(os.getenv('ZYABICK_TEST_FIXTURE'),'Set ZYABICK_TEST_FIXTURE to a local fixture folder')
+    def test_again_with_other_moments(self):
+        taken=[]
+        for body in ({'limit':1},{'limit':1},{'limit':1,'fresh':False}):
+            name=self.wait(self.montage(**body))['result']['episode']
+            taken.append(json.loads(self.req('/api/queue?episode='+name)[2])['results'][0]['source_spans'])
+            self.assertEqual(self.req('/api/delete',{'episode':name})[0],200)
+        both=lambda x,y:sum(max(0,min(b,d)-max(a,c)) for a,b in x for c,d in y)
+        self.assertLess(both(taken[0],taken[1]),3,taken);self.assertEqual(taken[0],taken[2])
     @unittest.skipUnless(os.getenv('ZYABICK_TEST_FIXTURE'),'Set ZYABICK_TEST_FIXTURE to a local fixture folder')
     def test_another_version_swap_and_delete(self):
         with patch.object(self.d.trends,'research',return_value=None):

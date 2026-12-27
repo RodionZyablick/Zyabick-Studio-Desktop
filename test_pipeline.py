@@ -30,14 +30,32 @@ class FakeApi:
 class Pipeline(unittest.TestCase):
     def test_counts(self):
         self.assertEqual(find_scenes(300,[0]*600,[]),[])
-        self.assertEqual(len(find_scenes(300,[8]*600,[])),1)
+        self.assertEqual(len(find_scenes(300,[8]*600,[],sensitivity='strict')),1)
         state=[0]*1000
         for second in (30,170,310):
             state[second*2:(second+46)*2]=[25]*92
-        rows=find_scenes(500,state,[])
+        rows=find_scenes(500,state,[],sensitivity='strict')
         self.assertEqual(len(rows),3)
         self.assertTrue(all(a.end<=b.start for a,b in zip(rows,rows[1:])))
-        self.assertEqual(len(find_scenes(500,state,[],maximum=2)),2)
+        self.assertEqual(len(find_scenes(500,state,[],maximum=2,sensitivity='strict')),2)
+    def test_as_many_as_asked(self):
+        song=range(120,210);cues=[Cue(t,t+2.5,'Реплика') for t in range(0,1440,4) if t not in song]
+        moves=[0. if i//2 in song else 4+3*((i//90)%3==0) for i in range(2880)]
+        for n in (1,2,8,10,15,20):
+            rows=find_scenes(1440,moves,cues,17,n,'normal',105.,55.)
+            self.assertEqual(len(rows),n);self.assertTrue(all(a.end<=b.start+.001 for a,b in zip(rows,rows[1:])))
+            self.assertTrue(all(min(w.end,210)-max(w.start,120)<=.41*(w.end-w.start) for w in rows))
+        self.assertEqual(len(find_scenes(130,[5]*260,[],17,10,'normal',105.,55.)),2)
+        # The two strongest places are among the two that are asked for.
+        for t in range(600,640):moves[t*2]=moves[t*2+1]=30
+        for t in range(1000,1040):moves[t*2]=moves[t*2+1]=30
+        a,b=find_scenes(1440,moves,cues,17,2,'normal',105.,55.)
+        self.assertTrue(a.start<=600 and a.end>=638 and b.start<=1000 and b.end>=1038)
+    def test_second_time_takes_other_places(self):
+        moves=[5+(i%97)/20 for i in range(2880)]
+        first=find_scenes(1440,moves,[],17,5,'normal',105.,55.);shown=[(w.start+30,w.start+62) for w in first]
+        again=find_scenes(1440,moves,[],17,5,'normal',105.,55.,shown)
+        self.assertEqual(sum(max(0,min(w.end,b)-max(w.start,a)) for w in again for a,b in shown),0)
     def test_unique_hook(self):
         used=set(); cues=[Cue(1,3,'Разве так всё могло кончиться?')]
         self.assertTrue(hook_for(cues,1,used).endswith('?'))

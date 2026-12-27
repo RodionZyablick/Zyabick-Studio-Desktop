@@ -270,7 +270,7 @@ make.onsubmit=wrap(async()=>{
  }
  const form=new FormData(make),srt=srtInput.files[0],useSidecar=!!(nativeVideo?.sidecar&&sidecar.checked&&!srt);
  const videoId=nativeVideo?.id||await send(localVideo),srtId=srt?await send(srt):phoneSrt?.id||"";
- const r=await waitJob((await api("/api/process",{...Object.fromEntries(form),video:videoId,srt:srtId,sidecar:useSidecar,rights:true,mute:form.has("mute"),crop:form.has("crop")})).job);
+ const r=await waitJob((await api("/api/process",{...Object.fromEntries(form),video:videoId,srt:srtId,sidecar:useSidecar,rights:true,mute:form.has("mute"),crop:form.has("crop"),fresh:form.has("fresh")})).job);
  picked(null,true);make.elements.title.value="";source();finished(r);
 });
 $("#demo").onclick=wrap(async()=>{unsaved();scrollTo(0,0);finished(await waitJob((await api("/api/demo",{})).job));});
