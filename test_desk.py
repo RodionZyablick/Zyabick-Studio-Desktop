@@ -105,7 +105,7 @@ class DeskTests(unittest.TestCase):
     def test_job_cleanup_and_queue(self):
         src=self.import_('test.mp4',b'video')
         sub=self.import_('test.srt',b'srt')
-        def fake(src,dest,work,*args,progress,edit_style,look,event,part,speech,font,trends,opening,top,write,takes,skip,shown,energy,banner):
+        def fake(src,dest,work,*args,look,event,part,**kw):
             self.assertEqual((look,event,part),('classic','',None))
             dest.mkdir()
             (dest/'queue.json').write_text(json.dumps({'privacy':'local_only','source':'internal','results':[]}))
@@ -183,6 +183,24 @@ class DeskTests(unittest.TestCase):
         d['results'][0]['state']='rendering';q.write_text(json.dumps(d))
         Desk(self.root)
         self.assertEqual(json.loads(q.read_text())['results'][0]['state'],'failed')
+    def test_killed_montage_can_go_on(self):
+        p=self.seed().parent;(p/'project.json').write_text('{}');self.d.sources.mkdir(exist_ok=True);(self.d.sources/(EP+'.mp4')).write_bytes(b'x')
+        q=json.loads((p/'queue.json').read_text());plan=[[1,10],[20,10]]
+        q['results']=[{'folder':CLIP,'state':'rendering','plan':plan},{'folder':'Short_02','state':'planned','plan':plan},{'folder':'Short_03','state':'rendering','plan':plan,'tries':2}]
+        (p/'queue.json').write_text(json.dumps(q));self.d.recover()
+        self.assertEqual(self.d.unfinished,EP);self.assertEqual([r['state'] for r in json.loads((p/'queue.json').read_text())['results']],['planned','planned','failed'])
+        self.d.unfinished='';q['choosing']=True;(p/'queue.json').write_text(json.dumps(q));self.d.recover();self.assertEqual(self.d.unfinished,'')
+    def test_marks_are_kept(self):
+        p=self.seed();q=json.loads((p.parent/'queue.json').read_text());f={'motion':1,'speech':1,'power':1,'mood':'fight'};q['results'][0]['features']=f
+        (p.parent/'queue.json').write_text(json.dumps(q));mark=lambda v:self.req('/api/mark',{'episode':EP,'clip':CLIP,'mark':v})[0]
+        self.assertEqual((mark(1),mark(5)),(200,400));self.assertEqual(self.d.examples()[0]['features'],f)
+        self.assertEqual(json.loads(self.req('/api/queue?episode='+EP)[2])['results'][0]['mark'],1)
+        self.assertEqual(mark(0),200);self.assertEqual(self.d.examples(),[])
+    def test_places_to_leave_out(self):
+        import app
+        self.assertEqual(app.spans('1:20-2:50, 22:00 – 1:00:05'),[(80,170),(1320,3605)]);self.assertEqual(app.spans(''),[])
+        for bad in ('5','2:50-1:20','a-b'):
+            with self.assertRaises(ValueError):app.spans(bad)
     def test_schedule_requires_review_and_preserves_date(self):
         p=self.seed()
         (p/'upload-receipt.json').write_text(json.dumps({'privacy':'private','video_id':'abcDEF12345','channel_id':CID}))
@@ -205,6 +223,17 @@ class MediaEndToEnd(unittest.TestCase):
     req=DeskTests.req
     import_=DeskTests.import_
     wait=DeskTests.wait
+    @unittest.skipUnless(os.getenv('ZYABICK_TEST_FIXTURE'),'Set ZYABICK_TEST_FIXTURE to a local fixture folder')
+    def test_moments_are_chosen_before_cutting(self):
+        f=Path(os.environ['ZYABICK_TEST_FIXTURE']);take=lambda:{'video':self.import_('a.mp4',(f/'source.mp4').read_bytes()),'srt':self.import_('a.srt',(f/'source.srt').read_bytes())}
+        r=self.wait(json.loads(self.req('/api/process',{**take(),'title':'Demo','rights':True,'look':'zyablick','limit':1,'review':True})[2])['job'])
+        self.assertEqual(r['state'],'done',r);ep=r['result']['episode'];self.assertGreaterEqual(r['result']['planned'],1)
+        self.assertNotIn('notice',r['result'])
+        q=json.loads(self.req('/api/queue?episode='+ep)[2]);self.assertTrue(q['choosing']);one=q['results'][0]
+        self.assertEqual((one['state'],bool(one['lines'])),('planned',True));self.assertEqual(self.req(f"/preview/{ep}/{one['folder']}?key={self.d.secret}")[2][:2],b'\xff\xd8')
+        self.assertEqual(self.req('/api/render',{'episode':ep,'clips':['Short_77']})[0],400)
+        r=self.wait(json.loads(self.req('/api/render',{'episode':ep,'clips':[one['folder']]})[2])['job']);self.assertEqual((r['state'],r['result']['count']),('done',1),r)
+        q=json.loads(self.req('/api/queue?episode='+ep)[2]);self.assertEqual([x['state'] for x in q['results']],['ready_for_review']);self.assertNotIn('choosing',q);self.assertFalse((self.root/ep/'previews').exists())
     @unittest.skipUnless(os.getenv('ZYABICK_TEST_FIXTURE'),'Set ZYABICK_TEST_FIXTURE to a local fixture folder')
     def test_montage_remains_available(self):
         source=Path(os.environ['ZYABICK_TEST_FIXTURE'])
@@ -331,6 +360,23 @@ class MediaEndToEnd(unittest.TestCase):
         self.assertEqual((done['state'],done.get('stopped')),('failed',True),done);self.assertIn('остановлен',done['message'])
         self.assertFalse(list(self.root.glob('Episode_*')));self.assertFalse(self.d.can_stop)
         autocut.allow()
+    @unittest.skipUnless(os.getenv('ZYABICK_TEST_FIXTURE'),'Set ZYABICK_TEST_FIXTURE to a local fixture folder')
+    def test_gemini_names_the_anime_or_says_why_not(self):
+        import mind
+        f=Path(os.environ['ZYABICK_TEST_FIXTURE']);self.d.mind.key='x';asked=[]
+        good={'anime':{'name':'Дандадан','original':'Dandadan','season':2,'episode':5,'confidence':99},'characters':[],'songs':[{'start':0,'end':60}],'moments':[{'start':130,'end':165,'score':9,'why':'смешной спор'}]}
+        def ask(key,model,system,parts,schema,level='low'):
+            asked.append(len(parts))
+            if good and len(asked)==1:return good
+            raise mind.WriterError('Лимит.')
+        for name in ('Дандадан','clip'):
+            with patch.object(mind,'ask',ask),patch.object(self.d.trends,'research',return_value=None):
+                body={'video':self.import_('clip.mp4',(f/'source.mp4').read_bytes()),'srt':self.import_('a.srt',(f/'source.srt').read_bytes()),'title':'clip','title_auto':True,'rights':True,'look':'zyablick','limit':1,'review':True}
+                r=self.wait(json.loads(self.req('/api/process',body)[2])['job']);self.assertEqual(r['state'],'done',r)
+            q=json.loads(self.req('/api/queue?episode='+r['result']['episode'])[2]);self.assertEqual(q['title'],name)
+            if name=='clip':self.assertIn('без Gemini. Лимит.',r['result']['notice']);break
+            self.assertGreaterEqual(asked[0],3);self.assertEqual(q['songs'],[[0,60]]);self.assertIn('смешной спор',[x.get('why') for x in q['results']])
+            self.assertTrue(all(a>=59 for x in q['results'] for a,_ in x['source_spans']),q['results'])
     @unittest.skipUnless(os.getenv('ZYABICK_TEST_FIXTURE'),'Set ZYABICK_TEST_FIXTURE to a local fixture folder')
     def test_actual_media_through_http(self):
         source=Path(os.environ['ZYABICK_TEST_FIXTURE'])

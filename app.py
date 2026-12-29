@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 from importlib.util import find_spec
 import argparse, hmac, json, os, re, secrets, shutil, stat, subprocess, sys, threading, time, webbrowser
 
-import asr, autocut, episode, studio, styles, titles, trends, writer, youtube, batch_upload, schedule_release
+import asr, autocut, episode, mind, studio, styles, titles, trends, writer, youtube, batch_upload, schedule_release
 from upload_private import selected_channel
 
 HOME = Path(__file__).resolve().parent
@@ -24,7 +24,7 @@ EXT = VIDEO | VOICE | PICTURE | {'.srt','.json'}
 MEDIA = {'Short_Final.mp4':'video/mp4','Short.srt':'application/x-subrip','YouTube.txt':'text/plain; charset=utf-8',
          'YouTube.json':'application/json'}
 GB = 1024**3
-SETTINGS = {'save':True,'auto':False,'mode':'schedule','times':['12:00','16:00','20:00'],'kids':None,'synthetic':None,'font':studio.CAPS,'opening':'line','headline':True,'limit':8,'energy':'soft','banner':True,'probe':True}
+SETTINGS = {'save':True,'auto':False,'mode':'schedule','times':['12:00','16:00','20:00'],'kids':None,'synthetic':None,'font':studio.CAPS,'opening':'line','headline':True,'limit':8,'energy':'soft','banner':True,'probe':True,'review':False}
 MAX_SRT_BYTES = 32*1024**2
 
 def adjacent_srt(video):
@@ -51,6 +51,18 @@ def public_error(e):
     value=str(e)
     return value.replace('\x00','')[-1500:] if value else type(e).__name__
 
+def spans(text):
+    """«1:20-2:50, 22:00-23:30» -> [(80,170),(1320,1410)]"""
+    found=[]
+    for piece in as_str(text,200).replace(';',',').split(','):
+        if not piece.strip():continue
+        m=re.fullmatch(r'\s*(?:(\d{1,2}):)?(\d{1,3}):(\d{2})\s*[-–—]\s*(?:(\d{1,2}):)?(\d{1,3}):(\d{2})\s*',piece)
+        if not m:raise ValueError('Время пиши так: 1:20-2:50, 22:00-23:30.')
+        a,b=(int(m[i] or 0)*3600+int(m[i+1])*60+int(m[i+2]) for i in (1,4))
+        if b<=a:raise ValueError('Конец куска раньше начала: '+piece.strip())
+        found.append((a,b))
+    return found
+
 class Desk:
     def __init__(self,root):
         self.root=Path(root).resolve()
@@ -74,6 +86,8 @@ class Desk:
         self.account=youtube.Account(self.root/'.youtube.json')
         self.trends=trends.Trends(self.root,self.account)
         self.writer=writer.Writer(self.root)
+        self.mind=mind.Mind(self.root)
+        self.unfinished=''
         self.speech=asr.Speech(self.root/'.speech')
         self.settings=dict(SETTINGS)
         try:self.settings.update({k:v for k,v in read_json(self.root/'.settings.json').items() if k in SETTINGS})
@@ -94,8 +108,12 @@ class Desk:
                 changed=False
                 for row in data['results']:
                     if row['state']=='rendering':
-                        row.update(state='failed',reason='Программа была закрыта во время монтажа. Запусти обработку ещё раз.')
+                        # The plan is kept, so the montage can go on. A clip that has stopped it twice is left out.
+                        row['tries']=row.get('tries',0)+1
+                        if row.get('plan') and row['tries']<3 and self.source_of(p.parent):row['state']='planned'
+                        else:row.update(state='failed',reason='Программа была закрыта во время монтажа. Запусти обработку ещё раз.')
                         changed=True
+                if any(r['state']=='planned' for r in data['results']) and not data.get('choosing') and self.source_of(p.parent):self.unfinished=max(self.unfinished,p.parent.name)
                 if changed:episode.write_json(p,data)
             except (OSError,ValueError,KeyError,TypeError):
                 continue
@@ -126,20 +144,21 @@ class Desk:
 
     def state(self):
         with self.lock:
-            return {'settings':self.settings,'banner':self.banner.stat().st_mtime_ns if self.banner.is_file() else 0,'vidiq':bool(self.trends.key),'writer':bool(self.writer.key),'fonts':{k:v.family for k,v in self.fonts.items()},
+            return {'settings':self.settings,'banner':self.banner.stat().st_mtime_ns if self.banner.is_file() else 0,'vidiq':bool(self.trends.key),'writer':bool(self.writer.key),'gemini':bool(self.mind.key),'unfinished':self.unfinished,'fonts':{k:v.family for k,v in self.fonts.items()},
                     'speech':{'ready':self.speech.ready(),'possible':self.speech.possible(),'size':self.speech.download_size()},'youtube':self.account.channel,'manage':self.account.manage,'alerts':self.alerts[-5:],'dependencies':self.dep(),'active':self.active,'can_stop':self.can_stop,'jobs':self.jobs.copy(),
                     'queues':[x.name for x in sorted(self.root.glob('Episode_*'),reverse=True) if EP.fullmatch(x.name) and (x/'queue.json').is_file()][:80],
                     'channel':{'id':self.channel['id'],'title':self.channel['snippet']['title'],'can_schedule':self.can_schedule} if self.channel else None}
 
     def inspect(self,name):
         p=self.ep(name)
-        info=read_json(p/'queue.json')
+        info=read_json(p/'queue.json');marks=self.taste()['marks']
         for r in info['results']:
             try:q=self.clip(name,r['folder'],ready=False)
             except ValueError:continue
             for filename,key in [('YouTube.json','meta'),('upload-receipt.json','upload'),('publish-receipt.json','schedule'),('saved.json','saved'),('check.json','check')]:
                 fp=q/filename
                 if fp.is_file() and fp.resolve().parent==q:r[key]=read_json(fp)
+            r['mark']=marks.get(f'{name}/{r["folder"]}',{}).get('mark',0)
             r['pending']=(q/'upload-pending.json').exists()
             if 'meta' in r:r['warnings']=titles.warnings(r['meta'])
             r['previous']='previous' in r and (p/(r['folder']+'.old')).is_dir()
@@ -200,7 +219,7 @@ class Desk:
                         value=self.inputs.pop(item,None)
                         native=item in self.native_inputs
                         self.native_inputs.discard(item)
-                    if value and not native and value[0].parent==self.inbox:
+                    if value and not native and (value[0].parent==self.inbox or value[0].parent==self.sources and not (self.root/value[0].stem).is_dir()):
                         try:value[0].unlink(missing_ok=True)
                         except OSError:pass
             with self.lock:
@@ -246,9 +265,15 @@ class Desk:
         try:takes=int(b.get('takes') or 0)
         except (ValueError,TypeError):raise ValueError('Неверное число фрагментов.')
         if takes and takes not in autocut.TAKES:raise ValueError('В ролике может быть от 2 до 4 фрагментов.')
-        skip=b.get('skip','wide')
+        skip=b.get('skip','smooth')
         if skip not in autocut.SKIPS:raise ValueError('Неизвестный размер пропусков.')
-        fresh=b.get('fresh') is not False
+        fresh=b.get('fresh') is not False;choose=b.get('review') is True and style=='montage'
+        cut=spans(b.get('cut',''))
+        info={'guess':b.get('title_auto') is True}
+        for k,most in (('season',30),('episode',2000)):
+            try:info[k]=int(b.get(k) or 0)
+            except (ValueError,TypeError):raise ValueError('Сезон и серия — это числа.')
+            if not 0<=info[k]<=most:raise ValueError('Проверь номер сезона и серии.')
         mute=b.get('mute') is True;crop=b.get('crop') is True
         if mute and srt is None:raise ValueError('Если отключён источник звука, приложи SRT.')
         dep=self.dep()
@@ -259,37 +284,126 @@ class Desk:
             if subtitle_source=='adjacent' and adjacent_srt(src[0])!=srt[0]:
                 raise ValueError('SRT рядом с видео недоступен. Выбери другой файл субтитров.')
             report=self.stoppable(report)
-            found=self.look_around(work,report)
             ident=episode.fingerprint(src[0]);shown=self.shown().get(ident,[]) if fresh else []
             if shown:report('Эта серия уже была, ищу новые моменты')
-            fate=self.fates().get(titles._key(work),{});blocked,fine=len(fate.get('blocked',[])),len(fate.get('ok',[]))
-            try:count=episode.process(src[0],dest,work,entities,srt[0] if srt else None,lang,maximum,secs,mode,crop,mute,progress=report,edit_style=style,look=look,event=event,part=part,speech=self.speech,font=self.settings['font'],
-                trends=found,opening=self.settings['opening'],top=self.settings['headline'],write=self.author(found),takes=takes,skip=skip,shown=shown,
-                energy=self.settings['energy'],banner=self.banner if self.settings['banner'] and self.banner.is_file() else None)
-            except autocut.Cancelled:
-                self.remember(dest,ident)
-                done=sum(1 for _ in self.ready(dest)) if (dest/'queue.json').is_file() else 0
-                if not done:shutil.rmtree(dest,ignore_errors=True)
-                raise autocut.Cancelled('Монтаж остановлен.'+(f' Готовые ролики остались: {done}.' if done else ''))
+            words=episode.fingerprint(srt[0]) if srt else 'own' if self.speech.ready() else 'other'
+            missed=[]
+            def scout(vid,duration,cues):
+                marks=self.taste()['marks'].values()
+                seen=self.mind.watch(src[0],vid,duration,cues,src[1],work,[x['text'] for x in marks if x['mark']>0],[x['text'] for x in marks if x['mark']<0],self.own_best())
+                if not seen:missed.append('Моменты выбраны без Gemini. '+self.mind.problem)
+                return seen
+            def texts(name):
+                found=self.look_around(name,report)
+                return found,self.author(found)
+            def planned():
+                self.keep_source(key,dest)
+                return self.source_of(dest) or src[0]
+            about={'source':src[1],'subtitle_source':subtitle_source,'source_id':ident,'wanted':maximum}
+            key_=titles._key(work)
+            try:count=episode.process(src[0],dest,work,entities,srt[0] if srt else None,lang,min(episode.MOST,maximum*2) if choose else maximum,secs,mode,crop,mute,progress=report,edit_style=style,look=look,event=event,part=part,speech=self.speech,font=self.settings['font'],
+                opening=self.settings['opening'],top=self.settings['headline'],takes=takes,skip=skip,shown=shown,
+                energy=self.settings['energy'],banner=self.banner if self.settings['banner'] and self.banner.is_file() else None,
+                songs=cut,heard=[x for k,x in self.heard().get(key_,{}).items() if k!=ident],known=self.known(ident,words),scout=scout if self.mind.key else None,marks=self.examples(),
+                info=info,texts=texts,choose=choose,planned=planned,about=about)
+            except autocut.Cancelled:self.stopped(dest,ident)
+            finally:self.hear(key_,ident,dest)
             self.unstoppable()
             data=read_json(dest/'queue.json')
-            data['source']=src[1]
-            data['subtitle_source']=subtitle_source
-            data['source_id']=ident
+            data.update(about)
             episode.write_json(dest/'queue.json',data)
-            self.remember(dest,ident)
-            self.keep_source(key,dest)
-            done=self.after(dest,report)
-            if mode!='strict' and 0<len(data['results'])<maximum:
-                done['notice']=' '.join(x for x in (done.get('notice'),f'Просил {maximum}, без повторов в этом видео набралось {len(data["results"])}.') if x)
-            if blocked:
-                done['notice']=' '.join(x for x in (done.get('notice'),f'По этому тайтлу YouTube уже блокировал ролики: {blocked} из {blocked+fine}.') if x)
-            if self.writer.key and self.writer.problem:
-                done['notice']=' '.join(x for x in (done.get('notice'),'Часть текстов собрана по шаблону: '+self.writer.problem) if x)
-            return {**done,'episode':dest.name,'count':count,
-                    'partial':sum(row.get('state') in {'failed','needs_subtitles'} for row in data['results'])}
+            if choose:return {'episode':dest.name,'planned':count,**({'notice':missed[0]} if missed else {})}
+            return self.finish(dest,report,count,mode!='strict',missed)
         return self.new_job('Анализирую видео…',workfn,[x for x in [key,srtkey] if x],
                             keep_on_failure=(key,) if key in self.native_inputs else ())
+
+    def stopped(self,dest,ident=None):
+        self.remember(dest,ident)
+        done=sum(1 for _ in self.ready(dest)) if (dest/'queue.json').is_file() else 0
+        if not done:shutil.rmtree(dest,ignore_errors=True)
+        raise autocut.Cancelled('Монтаж остановлен.'+(f' Готовые ролики остались: {done}.' if done else '')) from None
+    def finish(self,dest,report,count,exact=True,missed=()):
+        """Everything after the last clip: the gallery, YouTube and what the user should know."""
+        self.remember(dest)
+        done=self.after(dest,report);data=read_json(dest/'queue.json');said=[done.get('notice'),*missed]
+        if exact and 0<len(data['results'])<data.get('wanted',0):said.append(f'Просил {data["wanted"]}, без повторов в этом видео набралось {len(data["results"])}.')
+        fate=self.fates().get(titles._key(data.get('title','')),{});blocked,fine=len(fate.get('blocked',[])),len(fate.get('ok',[]))
+        if blocked:said.append(f'По этому тайтлу YouTube уже блокировал ролики: {blocked} из {blocked+fine}.')
+        if self.problem() and not missed:said.append(('Часть текстов собрана по шаблону: ' if self.writer.key else '')+self.problem())
+        said=' '.join(x for x in said if x)
+        return {**done,**({'notice':said} if said else {}),'episode':dest.name,'count':count,'partial':sum(row.get('state') in {'failed','needs_subtitles'} for row in data['results'])}
+    def render(self,b):
+        """Cut what was chosen from the list, or go on with an interrupted montage."""
+        dest=self.ep(b.get('episode'));data=read_json(dest/'queue.json');clips=b.get('clips')
+        planned={r['folder'] for r in data['results'] if r['state']=='planned'}
+        if clips is not None and (not isinstance(clips,list) or not clips or not all(isinstance(c,str) and c in planned for c in clips)):raise ValueError('Выбери хотя бы один момент.')
+        if not planned:raise ValueError('Здесь уже нечего монтировать.')
+        source=self.source_of(dest)
+        if source is None:raise ValueError('Исходника этой серии уже нет. Собери её заново.')
+        def run(report):
+            report=self.stoppable(report)
+            found=self.look_around(data['title'],report)
+            try:count=episode.render_planned(dest,source,clips,found,self.author(found),report)
+            except autocut.Cancelled:self.stopped(dest)
+            self.unstoppable()
+            return self.finish(dest,report,count,clips is None)
+        if self.unfinished==dest.name:self.unfinished=''
+        return self.new_job('Монтирую выбранное' if clips else 'Продолжаю монтаж',run)
+
+    # The slow analysis of the latest videos, and how every episode sounds.
+    def known(self,ident,words):
+        folder=self.root/'.analysis'
+        if folder.is_dir():
+            for p in sorted(folder.glob('*.json'),key=lambda p:p.stat().st_mtime,reverse=True)[7:]:p.unlink(missing_ok=True)
+        return folder/f'{ident}-{words}.json'
+    def heard(self):
+        try:
+            found=read_json(self.root/'.sounds.json')
+            return found if isinstance(found,dict) else {}
+        except (OSError,ValueError):return {}
+    def hear(self,title,ident,dest):
+        try:levels=read_json(dest/episode.PROJECT)['levels']
+        except (OSError,ValueError,KeyError):return
+        if not title or len(levels)<600*autocut.FPS:return   # Not a whole episode.
+        have=self.heard();one=have.pop(title,{});one.pop(ident,None);one[ident]=levels
+        have[title]=dict(list(one.items())[-3:])
+        try:(self.root/'.sounds.json').write_text(json.dumps(dict(list(have.items())[-40:])),encoding='utf-8')
+        except OSError:pass
+
+    # What the author likes: marks under clips and views of the channel.
+    def taste(self):
+        try:found=read_json(self.root/'.taste.json')
+        except (OSError,ValueError):found={}
+        return {'marks':{},'clips':{},'views':[],**(found if isinstance(found,dict) else {})}
+    def examples(self):
+        known=self.taste()
+        return [x for x in [*known['marks'].values(),*known['views']] if x.get('features')]
+    def mark(self,b):
+        q=self.clip(b.get('episode'),b.get('clip'));value=b.get('mark')
+        if value not in (1,0,-1):raise ValueError('Неизвестная оценка.')
+        with self.lock:
+            known=self.taste();name=f'{q.parent.name}/{q.name}';known['marks'].pop(name,None)
+            if value:
+                row=next(r for r in read_json(q.parent/'queue.json')['results'] if r['folder']==q.name)
+                lines=read_json(q/'YouTube.json').get('lines') or []
+                known['marks'][name]={'mark':value,'features':row.get('features'),'text':' '.join(x[2] for x in lines[:4])[:200]}
+                known['marks']=dict(list(known['marks'].items())[-200:])
+            episode.write_json(self.root/'.taste.json',known)
+    def stats(self,b):
+        if not self.account.channel:raise ValueError('Сначала подключи канал YouTube.')
+        def run(report):
+            videos=trends.channel(self.account);found=trends.digest(videos)
+            with self.lock:
+                known=self.taste();known['views']=[]
+                now=datetime.now().astimezone()
+                for v in videos:
+                    if found['usual'] and v['id'] in known['clips'] and (now-datetime.fromisoformat(v['at'].replace('Z','+00:00'))).days>=2:
+                        share=v['views']/found['usual']
+                        if share>=1.5 or share<=.5:known['views'].append({'mark':.5 if share>1 else -.5,'features':known['clips'][v['id']]})
+                known['learned']=len(known['views'])
+                episode.write_json(self.root/'.taste.json',known)
+            return {'stats':{**found,'learned':len(known['views'])}}
+        return self.new_job('Смотрю статистику канала',run)
 
     # A montage can be stopped until its clips begin to leave the program.
     def stoppable(self,report):
@@ -330,10 +444,15 @@ class Desk:
         if video is None:return
         if native:episode.write_json(dest/'source.json',{'path':str(video)})
         else:
-            self.forget_source()
             try:
                 self.sources.mkdir(exist_ok=True)
-                if shutil.disk_usage(self.root).free>GB:os.replace(video,self.sources/(dest.name+video.suffix))
+                new=self.sources/(dest.name+video.suffix)
+                if shutil.disk_usage(self.root).free>GB:
+                    os.replace(video,new)
+                    # A failed montage can be started again with the same file.
+                    with self.lock:self.inputs[key]=(new,*self.inputs[key][1:])
+                for p in self.sources.iterdir():
+                    if p!=new:p.unlink(missing_ok=True)
             except OSError:pass
     def forget_source(self,b=None):
         if b is not None and self.active:raise ValueError('Дождись завершения текущей задачи.')
@@ -437,7 +556,7 @@ class Desk:
         return done
     def configure(self,b):
         new=dict(self.settings)
-        for k in ('save','auto','headline','banner','probe'):
+        for k in ('save','auto','headline','banner','probe','review'):
             if k in b:new[k]=b[k] is True
         if 'mode' in b:
             if b['mode'] not in ('schedule','now','private'):raise ValueError('Неизвестный способ публикации.')
@@ -485,13 +604,19 @@ class Desk:
         try:return self.trends.research(work,report=report)
         except Exception:return None
     def author(self,found):
-        """Claude writes the texts when the user has added a key; otherwise the templates do."""
-        if not self.writer.key:return None
-        own=[]
-        if self.account.channel:
-            try:own=trends.own_best(self.account)
-            except Exception:pass
-        return self.writer.session(found,own)
+        """Claude or Gemini writes the texts when the user has added a key; otherwise the templates do."""
+        one=self.writer if self.writer.key else self.mind
+        return one.session(found,self.own_best()) if one.key else None
+    def problem(self):
+        return self.mind.problem if self.mind.key and not self.writer.key else self.writer.problem
+    def own_best(self):
+        if not self.account.channel:return []
+        try:return trends.own_best(self.account)
+        except Exception:return []
+    def gemini(self,b):
+        if self.active:raise ValueError('Дождись завершения текущей задачи.')
+        key=as_str(b.get('key',''),512)
+        self.mind.connect(key) if key else self.mind.disconnect()
     def claude(self,b):
         if self.active:raise ValueError('Дождись завершения текущей задачи.')
         key=as_str(b.get('key',''),512)
@@ -513,16 +638,19 @@ class Desk:
             found=self.look_around(work,report);number=int(q.name[-2:])
             part=re.search(r'ЧАСТЬ (\d+)',meta['title'])
             whole=meta.get('lines');cues=[studio.Cue(*x) for x in whole] if whole else studio.read_srt(q/'Short.srt');share=int(part[1]) if part else None
-            new=titles.compose(work,cues,number,'',share,trends=found)
+            
+            try:info=read_json(q.parent/episode.PROJECT).get('info')
+            except (OSError,ValueError):info=None
+            new=titles.compose(work,cues,number,'',share,trends=found,info=info)
             old=meta['description'].split('\n\n')[0]
             if not whole and old.startswith('«'):
                 # A clip of an older version has only pieces of lines: keep its quote.
                 rest=new['description'].split('\n\n');new['description']='\n\n'.join([old,*rest[-4:]])
             write=self.author(found)
             if write:
-                report('Claude пишет тексты')
+                report('ИИ пишет тексты')
                 new=write(new,work,cues,number,'',share)
-                if self.writer.problem:raise ValueError(self.writer.problem+' Прежний текст сохранён.')
+                if self.problem():raise ValueError(self.problem()+' Прежний текст сохранён.')
             # The user has already seen the title: keep it and offer the new ones.
             new['title_candidates']=list(dict.fromkeys([meta['title'],*new['title_candidates'],*meta.get('title_candidates',[])]))[:8]
             new['title']=meta['title']
@@ -639,12 +767,22 @@ class Desk:
                 pending.unlink(missing_ok=True)
                 raise
             episode.write_json(folder/'upload-receipt.json',{**state,'video_id':video,'privacy':privacy})
+            self.learn(video,data,folder.name)
             if when:episode.write_json(folder/'publish-receipt.json',{'video_id':video,'publish_at':when})
             pending.unlink()
             if n==1 and first and not self.passes(folder,title,report):
                 raise ValueError(f'YouTube заблокировал первый ролик по «{title}», остальные {len(batch)-1} не отправлены. Он снят с расписания.')
         return len(batch)
     pause=staticmethod(time.sleep)
+    def learn(self,video,data,clip):
+        """Keep what the clip is like: its views will say if people like such scenes."""
+        found=next((r.get('features') for r in data['results'] if r['folder']==clip),None)
+        if not found:return
+        try:
+            with self.lock:
+                known=self.taste();known['clips'][video]=found;known['clips']=dict(list(known['clips'].items())[-500:])
+                episode.write_json(self.root/'.taste.json',known)
+        except OSError:pass
     def passes(self,folder,title,report,rounds=10):
         """One clip goes ahead of the rest: is it blocked? YouTube needs minutes to tell, so no answer in time means go on."""
         ident=read_json(folder/'upload-receipt.json')['video_id']
@@ -829,6 +967,14 @@ class Handler(BaseHTTPRequestHandler):
                 path=UI/ASSETS[u.path]
                 return self.send_file(path,{'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.svg':'image/svg+xml'}[path.suffix])
             self.check(query)
+            if u.path=='/api/guess':
+                name=as_str(query.get('name',[''])[0],300);season,part=titles.numbers(name)
+                return self.send_json({'title':titles.find(name)['name'] if name else '','season':season,'episode':part})
+            match=re.fullmatch(r'/preview/([^/]+)/([^/]+)',u.path)
+            if match and SHORT.fullmatch(match[2]):
+                path=d.ep(match[1])/episode.PREVIEWS/(match[2]+'.jpg')
+                if not path.is_file():raise FileNotFoundError('Файл не найден.')
+                return self.send_file(path,'image/jpeg')
             if u.path=='/banner.png' and d.banner.is_file():return self.send_file(d.banner,'image/png')
             if u.path=='/api/state':return self.send_json(d.state())
             if u.path=='/api/queue':return self.send_json(d.inspect(query.get('episode',[''])[0]))
@@ -857,7 +1003,7 @@ class Handler(BaseHTTPRequestHandler):
             methods={'/api/process':d.process,'/api/demo':d.demo,'/api/reveal':d.reveal,'/api/edit':d.edit,'/api/connect':d.connect,
                      '/api/upload':d.upload,'/api/schedule':d.schedule,'/api/settings':d.configure,
                      '/api/youtube':d.yt_connect,'/api/youtube/forget':d.yt_disconnect,'/api/publish':d.publish,'/api/retry':d.retry,'/api/speech':d.learn_speech,
-                     '/api/vidiq':d.vidiq,'/api/claude':d.claude,'/api/trends':d.explore,'/api/rewrite':d.rewrite,'/api/stop':d.stop,'/api/remix':d.remix,'/api/banner':d.set_banner,'/api/swap':d.swap,'/api/voice':d.voice,'/api/delete':d.delete,'/api/forget-source':d.forget_source,'/api/check':d.check_now}
+                     '/api/vidiq':d.vidiq,'/api/claude':d.claude,'/api/trends':d.explore,'/api/rewrite':d.rewrite,'/api/stop':d.stop,'/api/remix':d.remix,'/api/banner':d.set_banner,'/api/render':d.render,'/api/mark':d.mark,'/api/stats':d.stats,'/api/gemini':d.gemini,'/api/swap':d.swap,'/api/voice':d.voice,'/api/delete':d.delete,'/api/forget-source':d.forget_source,'/api/check':d.check_now}
             if u.path not in methods:raise FileNotFoundError('Действие не найдено.')
             return self.send_json({'job':methods[u.path](b)})
         except (BrokenPipeError,ConnectionResetError):pass

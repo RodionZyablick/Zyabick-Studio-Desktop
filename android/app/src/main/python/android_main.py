@@ -13,6 +13,7 @@ import autocut
 # Some file providers return a name without an extension.
 MIME_EXT = {'video/mp4': '.mp4', 'video/x-matroska': '.mkv', 'video/quicktime': '.mov', 'video/webm': '.webm',
             'video/x-msvideo': '.avi', 'video/avi': '.avi', 'video/mp2t': '.ts', 'video/x-m4v': '.m4v'}
+CHOOSE = -3  # Moments are found, the user has to pick.
 QUIET = -2  # Nothing to tell about: trends, texts, a job the user has stopped.
 VIDEO = app.VIDEO
 FONTS = """<?xml version="1.0"?>
@@ -98,7 +99,7 @@ class AndroidDesk(app.Desk):
             self.host.jobStarted(label)
             try:
                 result = fn(tell)
-                count = result.get('count', QUIET)
+                count = CHOOSE if result.get('planned') else result.get('count', QUIET)
                 return result
             except autocut.Cancelled:
                 count = QUIET

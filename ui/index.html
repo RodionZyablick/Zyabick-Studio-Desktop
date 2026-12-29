@@ -16,18 +16,20 @@
 <div class="file"><span>Субтитры</span><b id="subtitle-status"></b><button type="button" id="add-srt" data-lock hidden>Есть SRT</button></div>
 <label class="switch" id="sidecar-row" hidden><span>Взять SRT рядом с видео</span><input type="checkbox" id="sidecar" data-lock></label>
 <label class="field">Тайтл<input name="title" placeholder="Например, Дандадан" maxlength="120" required></label>
+<div class="pair"><label class="field">Сезон<input name="season" type="number" inputmode="numeric" min="1" max="30" placeholder="—"></label><label class="field">Серия<input name="episode" type="number" inputmode="numeric" min="1" max="2000" placeholder="—"></label></div>
 </div>
 <label class="switch" id="auto-row" hidden><span>Сразу на YouTube<small id="auto-note"></small></span><input type="checkbox" id="auto-now" data-lock></label>
 <button type="submit" data-lock class="go" id="go" disabled>Собрать Shorts</button>
 <button type="button" id="stop" class="quiet" hidden>Остановить</button>
 <p class="fine" id="plan-note"></p>
 <details><summary>Настройки монтажа</summary><div class="grid">
+<label class="switch wide" id="review-row"><span>Сначала показать моменты<small>Отметишь лучшие, и смонтирую только их</small></span><input id="review" type="checkbox"></label>
 <label class="field wide">Первые секунды<select id="opening"><option value="line">Сразу с сильной реплики</option><option value="teaser">Сначала лучший момент, потом сцена</option></select></label>
 <label class="switch wide"><span>Крупный заголовок в начале<small>Цепляет и без звука, исчезает через 3 секунды</small></span><input id="headline" type="checkbox"></label>
 <label class="field">Сколько роликов<input name="limit" type="number" inputmode="numeric" min="1" max="50" value="8"></label>
 <label class="field" id="takes-row">Фрагментов в ролике<select name="takes" id="takes"><option value="0">Сам решит</option><option value="2">2</option><option value="3">3</option><option value="4">4</option></select></label>
-<label class="field wide" id="energy-row">Динамика<select id="energy"><option value="off">Без эффектов</option><option value="soft">Мягкие наезды на стыках и репликах</option><option value="strong">Сильные и частые наезды</option></select></label>
-<label class="field wide" id="skip-row">Пропуски между фрагментами<select name="skip"><option value="wide">Большие, от 8 секунд</option><option value="close">Короткие, от 3 секунд</option></select></label>
+<label class="field wide" id="energy-row">Динамика<select id="energy"><option value="off">Без эффектов</option><option value="soft">Мягкие наезды</option><option value="strong">Сильные и частые наезды</option></select></label>
+<label class="field wide" id="skip-row">Пропуски между фрагментами<select name="skip"><option value="smooth">Незаметные, 5–10 секунд с мягкой склейкой</option><option value="wide">Большие, от 8 секунд</option><option value="close">Короткие, от 3 секунд</option></select></label>
 <div class="wide banner"><span>Баннер<small id="banner-note"></small></span><img id="banner-view" alt="Твой баннер" hidden><div class="row"><button type="button" id="banner-pick" class="quiet" data-lock>Выбрать картинку</button><button type="button" id="banner-drop" class="quiet bad" data-lock hidden>Убрать</button></div><input id="banner-file" type="file" accept="image/png,image/jpeg,image/webp" hidden></div>
 <label class="switch wide" id="banner-row" hidden><span>Ставить баннер в ролики</span><input id="banner-on" type="checkbox"></label>
 <details class="wide deep"><summary>Тонкая настройка</summary><div class="grid">
@@ -38,6 +40,7 @@
 <label class="field">Отбор сцен<select name="sensitivity"><option value="normal">Сколько выбрано</option><option value="strict">Только лучшие, можно меньше</option></select></label>
 <label class="field">Общий заголовок<input name="event" maxlength="60" spellcheck="true" placeholder="Сам из реплик"></label>
 <label class="field">Начать с части<input name="part" type="number" inputmode="numeric" min="1" max="999" placeholder="Без частей"></label>
+<label class="field wide">Не брать эти места<input name="cut" maxlength="200" placeholder="1:20-2:50, 22:00-23:30"><small>Опенинг и эндинг ищу сам. Если ошибся, впиши время сюда.</small></label>
 <label class="field">Герои через запятую<input name="entities" maxlength="200"></label>
 <label class="field" id="language-row">Язык речи<input name="language" placeholder="Авто, ru или ja"></label>
 <label class="switch wide"><span>Новые моменты при повторе<small>Если эта серия уже была, беру другие места</small></span><input name="fresh" type="checkbox" checked></label>
@@ -95,7 +98,17 @@
 <label class="field">Есть реалистичный контент, созданный ИИ?<select name="synthetic"><option value="">Выбери</option><option value="no">Нет</option><option value="yes">Да</option></select></label>
 </div>
 </div>
+<div class="card" id="background" hidden><h2>Работа в фоне</h2><p>Телефон может обрывать монтаж, когда экран погас. Разреши программе работать без ограничений батареи.</p><button type="button" id="background-go" class="go">Разрешить</button><p class="fine">На Xiaomi, Huawei, Honor, Oppo, Vivo и Realme ещё включи автозапуск ShiroCut в настройках телефона.</p></div>
 <h2 class="extras">Дополнительно</h2>
+<details class="extra" id="gemini-box"><summary>Gemini: моменты и тексты<small id="gemini-state"></small></summary>
+<form class="card" id="gemini">
+<p id="gemini-note"></p>
+<ol id="gemini-steps"><li>Открой <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">Google AI Studio</a> и войди в свой аккаунт Google.</li><li>Нажми Create API key и скопируй ключ.</li><li>Вставь ключ сюда. Он хранится только на этом устройстве.</li></ol>
+<label class="field" id="gemini-field">Ключ<input id="gemini-key" type="password" autocomplete="off" maxlength="512"></label>
+<button class="go" id="gemini-go" data-lock>Подключить</button>
+<p class="fine">В Gemini уходят имя файла, реплики серии, до 60 мелких кадров, названия твоих лучших роликов и реплики из оценённых. Само видео и звук остаются у тебя. На бесплатном тарифе Google может использовать присланное для улучшения своих моделей.</p>
+</form></details>
+<details class="extra" id="stats-box" hidden><summary>Статистика канала</summary><div class="card"><p>Посмотрю, что на канале набирает больше обычного, и учту это при выборе моментов.</p><button type="button" id="stats-go" class="go" data-lock>Посмотреть</button><div id="stats"></div></div></details>
 <details class="extra"><summary>ИИ-тексты<small id="claude-state"></small></summary>
 <form class="card" id="claude">
 <p id="claude-note"></p>

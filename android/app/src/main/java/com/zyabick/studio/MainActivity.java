@@ -9,6 +9,7 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.ContentResolver;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.graphics.Color;
@@ -17,7 +18,9 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.ParcelFileDescriptor;
+import android.os.PowerManager;
 import android.provider.OpenableColumns;
+import android.provider.Settings;
 import android.view.Gravity;
 import android.view.View;
 import android.view.WindowInsets;
@@ -130,13 +133,41 @@ public final class MainActivity extends Activity {
         super.onDestroy();
     }
 
-    void askForNotifications() {
-        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
+    /** What a long montage needs with the screen off: notifications, then no battery limits. Two dialogs never come at once. */
+    void askForBackground() {
+        if (Build.VERSION.SDK_INT >= 33 && !asked("notifications") && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, NOTIFICATIONS);
+        else if (!unlimited() && !asked("battery")) liftLimits();
+    }
+
+    /** True from the second call on: a refusal is respected, the button in settings stays. */
+    private boolean asked(String what) {
+        SharedPreferences known = getPreferences(MODE_PRIVATE);
+        boolean before = known.getBoolean(what, false);
+        known.edit().putBoolean(what, true).apply();
+        return before;
+    }
+
+    private boolean unlimited() {
+        return getSystemService(PowerManager.class).isIgnoringBatteryOptimizations(getPackageName());
+    }
+
+    @SuppressLint("BatteryLife") // Not from a store: hours of encoding at the user's own request.
+    private void liftLimits() {
+        try {
+            startActivity(new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + getPackageName())));
+        } catch (ActivityNotFoundException | SecurityException e) {
+            try {
+                startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName())));
+            } catch (ActivityNotFoundException ignored) {
+                // Nothing to open on this phone.
+            }
+        }
     }
 
     @Override
     public void onRequestPermissionsResult(int request, String[] names, int[] results) {
+        if (request == NOTIFICATIONS) askForBackground();
         if (request == MICROPHONE && microphone != null) {
             PermissionRequest asked = microphone;
             microphone = null;
@@ -281,6 +312,16 @@ public final class MainActivity extends Activity {
         @JavascriptInterface
         public void shareClip(String call, String episode, String clip) {
             share(call, episode, clip, "Short_Final.mp4");
+        }
+
+        @JavascriptInterface
+        public boolean backgroundAllowed() {
+            return unlimited();
+        }
+
+        @JavascriptInterface
+        public void allowBackground() {
+            runOnUiThread(MainActivity.this::liftLimits);
         }
 
         @JavascriptInterface

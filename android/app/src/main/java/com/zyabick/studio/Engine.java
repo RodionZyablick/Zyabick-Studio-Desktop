@@ -93,7 +93,7 @@ final class Engine {
         }
 
         public void jobStarted(String label) {
-            onScreen(MainActivity::askForNotifications);
+            onScreen(MainActivity::askForBackground);
             JobService.show(app, label);
         }
 

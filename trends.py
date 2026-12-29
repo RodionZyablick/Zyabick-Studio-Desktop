@@ -177,6 +177,53 @@ def own_best(account):
     return [i['snippet']['title'] for i in ranked[:10]]
 
 
+def channel(account, most=200):
+    """The latest videos of the connected channel with their views."""
+    head, ids, page = {'Authorization': 'Bearer ' + account.token()}, [], ''
+    while len(ids) < most:
+        found = youtube._json(youtube.API + '/playlistItems?' + urlencode({'part': 'contentDetails', 'playlistId': 'UU' + account.channel['id'][2:], 'maxResults': 50, **({'pageToken': page} if page else {})}), headers=head)
+        ids += [i['contentDetails']['videoId'] for i in found.get('items', [])]
+        page = found.get('nextPageToken', '')
+        if not page:
+            break
+    videos = []
+    for n in range(0, len(ids), 50):
+        found = youtube._json(youtube.API + '/videos?' + urlencode({'part': 'snippet,statistics,status', 'id': ','.join(ids[n:n + 50])}), headers=head)
+        for i in found.get('items', []):
+            if i.get('status', {}).get('privacyStatus', 'public') == 'public':
+                videos.append({'id': i['id'], 'title': i['snippet']['title'], 'at': i['snippet'].get('publishedAt', ''), 'views': int(_number(i.get('statistics', {}), 'viewCount')),
+                               'likes': int(_number(i.get('statistics', {}), 'likeCount'))})
+    return videos
+
+
+def digest(videos, now=None):
+    """What does better than usual on the channel: titles, hours, the way of naming. Only groups of three and more."""
+    now = now or datetime.now(timezone.utc)
+    when = lambda v: datetime.fromisoformat(v['at'].replace('Z', '+00:00'))
+    # A fresh video has not collected its views yet.
+    old = [v for v in videos if v['at'] and (now - when(v)).total_seconds() > 2 * 86400]
+    middle = lambda x: sorted(x)[len(x) // 2]
+    if len(old) < 5:
+        return {'count': len(old), 'usual': 0, 'top': [], 'works': [], 'hours': [], 'notes': []}
+    usual, profiles, works, hours = middle([v['views'] for v in old]), titles.load()['titles'], {}, {}
+    for v in old:
+        key = titles._key(v['title'])
+        name = next((p['name'] for p in profiles if titles._matches(p, key)), None)
+        if name:
+            works.setdefault(name, []).append(v['views'])
+        hour = when(v).astimezone().hour // 3 * 3
+        hours.setdefault(f'{hour:02d}–{hour + 3:02d}', []).append(v['views'])
+    table = lambda groups: sorted(({'name': k, 'count': len(x), 'views': middle(x)} for k, x in groups.items() if len(x) >= 3), key=lambda x: -x['views'])
+    notes = []
+    for label, test in (('с вопросом', lambda t: '?' in t), ('капсом', lambda t: t.upper() == t), ('с номером части', lambda t: re.search(r'част', t, re.I))):
+        yes = [v['views'] for v in old if test(v['title'].split('#')[0].strip())]
+        no = [v['views'] for v in old if not test(v['title'].split('#')[0].strip())]
+        if len(yes) >= 5 and len(no) >= 5 and middle(no) and not .8 < middle(yes) / middle(no) < 1.25:
+            better = middle(yes) / middle(no)
+            notes.append(f'Названия {label} набирают ' + (f'в {better:.1f} раза больше' if better > 1 else f'в {1 / max(better, .01):.1f} раза меньше').replace('.', ','))
+    return {'count': len(old), 'usual': usual, 'top': sorted(old, key=lambda v: -v['views'])[:8], 'works': table(works)[:8], 'hours': table(hours)[:3], 'notes': notes}
+
+
 def from_suggestions(work):
     _, raw = _get(SUGGEST + '?' + urlencode({'client': 'firefox', 'ds': 'yt', 'hl': 'ru', 'oe': 'utf-8', 'q': work}), timeout=8)
     return [str(x) for x in json.loads(raw.decode('utf-8'))[1]]

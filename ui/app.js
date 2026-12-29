@@ -79,6 +79,7 @@ function count(n,one,few,many){const a=n%10,b=n%100;return n+" "+(a===1&&b!==11?
 const clips=n=>count(n,"ролик","ролика","роликов");
 function finished(r){
  dirty.clear();view("library");
+ if(r.planned!==undefined){status(r.planned?"Отметь моменты, которые смонтировать."+(r.notice?" "+r.notice:""):"Подходящих сцен не нашлось.",!r.planned||!!r.notice);return;}
  const parts=[r.count?"Готово: "+clips(r.count):"Подходящих сцен не нашлось"];
  if(r.partial)parts.push("не собрано "+r.partial);
  if(r.saved)parts.push("в галерее "+r.saved);
@@ -150,17 +151,37 @@ function pieces(spans){
  if(spans.length===1)return "Цельный кусок: "+parts[0];
  return count(spans.length,"фрагмент","фрагмента","фрагментов")+" из серии: "+parts.map((p,i)=>{const gap=i?Math.round(spans[i][0]-spans[i-1][1]):0;return (i?gap>0?`, пропуск ${gap} с, `:", ":"")+p;}).join("");
 }
+// Moments found but not cut yet: the best are ticked, one press cuts them.
+function choice(root,rows){
+ const chosen=new Set(rows.filter(r=>r.rank<=(queueData.wanted||rows.length)).map(r=>r.folder)),go=btn("","go"),name=()=>{go.textContent=chosen.size?"Смонтировать "+clips(chosen.size):"Отметь моменты";};
+ go.onclick=wrap(async()=>{if(!chosen.size)throw Error("Отметь хотя бы один момент.");unsaved();view("create");finished(await waitJob((await api("/api/render",{episode:selected,clips:[...chosen]})).job));});
+ name();root.append(go);
+ for(const r of [...rows].sort((a,b)=>a.rank-b.rank)){
+  const line=node("label",null,"moment"),img=node("img"),text=node("span"),tick=node("input");
+  img.loading="lazy";img.alt="";img.src=`/preview/${encodeURIComponent(selected)}/${encodeURIComponent(r.folder)}?key=${encodeURIComponent(key)}`;
+  text.append(node("b",r.why||(r.lines||[]).slice(0,2).join(" ")||"Момент без реплик"));
+  if(r.why&&r.lines?.length)text.append(node("small","«"+r.lines.slice(0,2).join(" ")+"»"));
+  if(r.source_spans?.length)text.append(node("small",clock(r.source_spans[0][0])+"–"+clock(r.source_spans.at(-1)[1])));
+  tick.type="checkbox";tick.checked=chosen.has(r.folder);tick.onchange=()=>{tick.checked?chosen.add(r.folder):chosen.delete(r.folder);name();};
+  line.append(img,text,tick);root.append(line);
+ }
+}
+async function goOn(){unsaved();view("create");finished(await waitJob((await api("/api/render",{episode:selected})).job));}
 async function showQueue(){
  const root=$("#clips");root.replaceChildren();$("#empty").hidden=!!selected;$("#bulk").hidden=$("#space").hidden=true;
  if(!selected)return;
  queueData=await api("/api/queue?episode="+encodeURIComponent(selected));
+ const planned=queueData.results.filter(r=>r.state==="planned");
+ if(planned.length&&queueData.choosing)choice(root,planned);
+ else if(planned.length&&!app.active){const b=btn("Продолжить монтаж, осталось "+planned.length,"go");b.onclick=wrap(goOn);root.append(b);}
+ if(queueData.songs?.length)root.append(node("p","Не брал опенинг и эндинг: "+queueData.songs.map(([a,b])=>clock(a)+"–"+clock(b)).join(", ")+". Ошибся? Впиши верное время в «Тонкой настройке».","fine"));
  const live=queueData.privacy==="local_only",ready=queueData.results.filter(r=>r.state==="ready_for_review"&&r.meta),fresh=ready.filter(r=>!r.upload&&!r.pending);
  $("#empty").hidden=queueData.results.length>0;space();
  $("#bulk").hidden=!ready.length;
  const all=$("#publish-all");all.hidden=!live||!fresh.length;all.textContent="Опубликовать "+clips(fresh.length);publish(fresh.map(r=>r.folder),all);
  $("#bulk-note").textContent=!live?"Это демо, на канал оно не отправляется.":fresh.length?"Выйдут "+plan()+".":"Все ролики этой серии уже на YouTube.";
  const unsavedClips=ready.filter(r=>!r.saved);$("#reveal").hidden=!!android&&!unsavedClips.length;$("#reveal").textContent=android?"Сохранить в галерею":"Открыть папку";
- for(const r of queueData.results){
+ for(const r of queueData.results.filter(r=>r.state!=="planned")){
   const card=node("article",null,queueData.look==="zyablick"?"clip square":"clip");root.append(card);
   if(!r.meta||r.reason){card.append(node("h3",r.folder.replace("Short_0","Ролик ").replace("Short_","Ролик ")),node("p",r.reason||(r.state==="rendering"?"Собирается":"Не готов"),r.reason?"warning":"state"));const x=btn("Убрать");x.onclick=wrap(async()=>{unsaved();await api("/api/delete",{episode:selected,clip:r.folder});await refresh();await showQueue();});const line=node("div",null,"row");line.append(x);card.append(line);continue;}
   const video=node("video");video.controls=true;video.preload="metadata";video.playsInline=true;video.dataset.src=media("Short_Final.mp4",r.folder)+"#t=0.1";near.observe(video);
@@ -168,6 +189,7 @@ async function showQueue(){
   card.append(video,h,state);if(r.source_spans)card.append(node("p",pieces(r.source_spans),"state"));
   if(r.check){if(r.check.state!=="ok")card.append(node("p",r.check.text,"warning"));else if(r.schedule)state.textContent+=`. Блокировок нет, проверено ${when(r.check.at)}`;}
   for(const w of r.warnings||[])card.append(node("p",w,"warning"));
+  if(r.why)card.append(node("p",r.why,"state"));
   if(r.rank&&r.rank<=Math.ceil(queueData.results.length/4)&&queueData.results.length>4)state.textContent+=" · сильный момент";
   const row=node("div",null,"row");card.append(row);
   if(live&&!r.upload&&!r.pending){const p=btn("Опубликовать","go");publish([r.folder],p);row.append(p);}
@@ -179,6 +201,11 @@ async function showQueue(){
   if(!r.upload&&!r.pending){
    if(queueData.remix){const v=btn("Другой вариант");v.onclick=wrap(async()=>{unsaved();const x=await waitJob((await api("/api/remix",{episode:selected,clip:r.folder})).job);status(x.notice||"Готов другой вариант. Прежний можно вернуть.",!!x.notice);});row.append(v);}
    if(r.previous){const v=btn("Вернуть прежний");v.onclick=wrap(async()=>{unsaved();await api("/api/swap",{episode:selected,clip:r.folder});await showQueue();});row.append(v);}
+  }
+  if(live&&r.features){
+   const pair=node("div",null,"row"),marks=[[1,"🔥 Огонь"],[-1,"😴 Скучно"]].map(([v,text])=>{const b=btn(text);b.setAttribute("aria-pressed",String(r.mark===v));b.classList.toggle("marked",r.mark===v);
+    b.onclick=wrap(async()=>{const now=r.mark===v?0:v;await api("/api/mark",{episode:selected,clip:r.folder,mark:now});r.mark=now;marks.forEach(([x,o])=>{o.classList.toggle("marked",now===x);o.setAttribute("aria-pressed",String(now===x));});status(now?"Запомнил. Учту при следующем монтаже.":"Оценка снята.");});return [v,b];});
+   pair.append(...marks.map(x=>x[1]));card.append(pair);
   }
   if(live&&!r.upload&&!r.pending)card.append(voicePanel(r,video));
   const more=node("details"),form=node("form"),sent=!!(r.upload||r.pending);more.append(node("summary",sent?"Подробности":"Изменить текст"),form);card.append(more);
@@ -194,7 +221,7 @@ async function showQueue(){
   form.append(field("Название",title));if(variants.length>2)form.append(variants);form.append(field("Описание",desc),field("Теги",tags));
   if(sent)[title,desc,tags,variants].forEach(x=>x.disabled=true);
   else{
-   const s=btn("Сохранить текст");s.type="submit";const f=btn(app.writer?"Переписать с ИИ":"Обновить по трендам");
+   const s=btn("Сохранить текст");s.type="submit";const f=btn(app.writer||app.gemini?"Переписать с ИИ":"Обновить по трендам");
    f.onclick=wrap(async()=>{unsaved();const x=await waitJob((await api("/api/rewrite",{episode:selected,clip:r.folder})).job);status(x.written?"Описание и теги переписаны, новые названия — в «Других вариантах».":x.sources.length?"Описание и теги обновлены. Источники: "+x.sources.join(", ")+".":"Тренды сейчас недоступны, текст собран по сцене.");});
    const pair=node("div",null,"row");pair.append(s,f);form.append(pair);
    form.oninput=e=>{if([title,desc,tags].includes(e.target))dirty.add(r.folder);};
@@ -237,8 +264,17 @@ function titled(name){
  const title=make.elements.title;
  if(name&&(!title.value.trim()||title.value===automaticTitle)){automaticTitle=name.replace(/\.[^.]+$/,"").replace(/[._]+/g," ").trim().slice(0,120);title.value=automaticTitle;}
 }
+// A known anime gets its usual name; season and episode come from the name of the file.
+async function recognize(name){
+ const {title,season,episode}=make.elements;season.value=episode.value="";if(!name)return;
+ try{
+  const g=await api("/api/guess?name="+encodeURIComponent(name));if((nativeVideo||localVideo)?.name!==name)return;
+  if(g.title&&title.value===automaticTitle)title.value=automaticTitle=g.title;
+  season.value=g.season||"";episode.value=g.episode||"";source();
+ }catch{}
+}
 function picked(video,native){
- nativeVideo=native?video:null;localVideo=native?null:video;srtInput.value="";phoneSrt=null;sidecar.checked=!!nativeVideo?.sidecar;titled(video?.name);source();
+ nativeVideo=native?video:null;localVideo=native?null:video;srtInput.value="";phoneSrt=null;sidecar.checked=!!nativeVideo?.sidecar;titled(video?.name);source();recognize(video?.name);
 }
 async function pickOnPhone(){
  const p=await onPhone("pickVideo");
@@ -260,7 +296,7 @@ stage.ondragover=e=>e.preventDefault();
 stage.ondrop=e=>{e.preventDefault();if(busy)return;const f=[...e.dataTransfer.files],v=f.find(x=>!/\.srt$/i.test(x.name)),s=f.find(x=>/\.srt$/i.test(x.name));if(v)picked(v,false);if(s){const d=new DataTransfer();d.items.add(s);srtInput.files=d.files;source();}};
 function shape(){
  const square=$("#look").value==="zyablick",whole=$("#edit-style").value==="continuous",seconds=make.elements.seconds;
- $("#crop-row").hidden=square;$("#energy-row").hidden=!square;$("#takes-row").hidden=$("#skip-row").hidden=whole;$("#seconds-row").hidden=!whole;seconds.disabled=!whole;
+ $("#crop-row").hidden=square;$("#energy-row").hidden=!square;$("#takes-row").hidden=$("#skip-row").hidden=$("#review-row").hidden=whole;$("#seconds-row").hidden=!whole;seconds.disabled=!whole;
  $("#stage-top").textContent=(square?"1:1 · 60 к/с · ":"9:16 · 30 к/с · ")+(whole?seconds.value+" с":"фрагменты, 32 с");
 }
 $("#look").onchange=e=>{make.elements.seconds.value=e.target.value==="zyablick"?32:44;shape();};
@@ -273,8 +309,8 @@ make.onsubmit=wrap(async()=>{
  }
  const form=new FormData(make),srt=srtInput.files[0],useSidecar=!!(nativeVideo?.sidecar&&sidecar.checked&&!srt);
  const videoId=nativeVideo?.id||await send(localVideo),srtId=srt?await send(srt):phoneSrt?.id||"";
- const r=await waitJob((await api("/api/process",{...Object.fromEntries(form),video:videoId,srt:srtId,sidecar:useSidecar,rights:true,mute:form.has("mute"),crop:form.has("crop"),fresh:form.has("fresh")})).job);
- picked(null,true);make.elements.title.value="";source();finished(r);
+ const r=await waitJob((await api("/api/process",{...Object.fromEntries(form),video:videoId,srt:srtId,sidecar:useSidecar,rights:true,mute:form.has("mute"),crop:form.has("crop"),fresh:form.has("fresh"),review:$("#review").checked,title_auto:!!automaticTitle&&make.elements.title.value===automaticTitle})).job);
+ picked(null,true);make.elements.cut.value="";make.elements.title.value="";source();finished(r);
 });
 $("#demo").onclick=wrap(async()=>{unsaved();scrollTo(0,0);finished(await waitJob((await api("/api/demo",{})).job));});
 $("#reveal").onclick=wrap(async()=>{
@@ -290,7 +326,7 @@ const fontNames={"ZyablickCaps.ttf":"Как на канале"};
 async function useFont(name){
  try{const f=new FontFace("Pick",`url("/font/${encodeURIComponent(name)}")`);await f.load();document.fonts.forEach(x=>{if(x.family.replace(/"/g,"")==="Pick")document.fonts.delete(x);});document.fonts.add(f);document.documentElement.style.setProperty("--captions","Pick");}catch{}
 }
-$("#opening").onchange=e=>save({opening:e.target.value});$("#headline").onchange=e=>save({headline:e.target.checked});$("#energy").onchange=e=>save({energy:e.target.value});$("#banner-on").onchange=e=>save({banner:e.target.checked});
+$("#opening").onchange=e=>save({opening:e.target.value});$("#headline").onchange=e=>save({headline:e.target.checked});$("#energy").onchange=e=>save({energy:e.target.value});$("#review").onchange=e=>save({review:e.target.checked});$("#banner-on").onchange=e=>save({banner:e.target.checked});
 make.elements.limit.onchange=e=>{if(e.target.reportValidity()&&e.target.value)save({limit:+e.target.value});};
 $("#banner-pick").onclick=()=>{$("#banner-file").value="";$("#banner-file").click();};
 $("#banner-file").onchange=wrap(async()=>{const f=$("#banner-file").files[0];if(!f)return;await waitJob((await api("/api/banner",{file:await send(f)})).job);status("Баннер будет в следующих роликах.");});
@@ -305,6 +341,10 @@ function settings(){
  const picture=$("#banner-view");picture.hidden=$("#banner-drop").hidden=$("#banner-row").hidden=!app.banner;$("#banner-on").checked=app.settings.banner;$("#banner-pick").textContent=app.banner?"Заменить":"Выбрать картинку";
  if(app.banner&&picture.dataset.at!==String(app.banner)){picture.dataset.at=app.banner;picture.src=`/banner.png?key=${encodeURIComponent(key)}&at=${app.banner}`;}
  $("#banner-note").textContent=app.banner?"Появится один раз на 5 секунд, где меньше всего мешает. Только для своего: за чужую рекламу YouTube может удалить ролик.":"Например, ссылка на твой Telegram. Место и момент программа найдёт сама.";
+ $("#review").checked=app.settings.review;$("#stats-box").hidden=!app.youtube;
+ $("#gemini-note").textContent=app.gemini?"Подключён. Смотрит серию: узнаёт аниме, находит опенинг и лучшие моменты"+(app.writer?".":", пишет заголовки, описание и теги."):"Посмотрит серию, узнает аниме, найдёт опенинг и лучшие моменты, напишет заголовки, описание и теги. Есть бесплатный тариф.";
+ $("#gemini-steps").hidden=$("#gemini-field").hidden=app.gemini;$("#gemini-go").textContent=app.gemini?"Отключить":"Подключить";$("#gemini-go").className=app.gemini?"quiet":"go";$("#gemini-state").textContent=app.gemini?"подключён":"";
+ background();
  $("#claude-note").textContent=app.writer?"Подключены. Claude Haiku 5.5 пишет заголовки, описание и теги под каждую сцену.":"Claude придумает заголовки, описание и теги под каждую сцену. Без ключа тексты собираются по шаблонам.";
  $("#claude-steps").hidden=$("#claude-field").hidden=app.writer;$("#claude-go").textContent=app.writer?"Отключить":"Подключить";$("#claude-go").className=app.writer?"quiet":"go";
  $("#vidiq-note").textContent=app.vidiq?"Подключён. Один поиск по тайтлу стоит до 15 кредитов и хранится сутки.":"Добавит к тегам частоту поиска и конкуренцию, а к трендам — самые быстрые Shorts.";
@@ -338,6 +378,26 @@ $("#claude").onsubmit=wrap(async()=>{
  $("#claude-go").textContent="Проверяю";
  try{await api("/api/claude",{key});$("#claude-key").value="";}finally{await refresh();}
  status(key?"ИИ-тексты подключены.":"ИИ-тексты отключены.");
+});
+$("#gemini").onsubmit=wrap(async()=>{
+ const key=app.gemini?"":$("#gemini-key").value.trim();if(!app.gemini&&!key)throw Error("Вставь ключ Gemini.");
+ $("#gemini-go").textContent="Проверяю";
+ try{await api("/api/gemini",{key});$("#gemini-key").value="";}finally{await refresh();}
+ status(key?"Gemini подключён.":"Gemini отключён.");
+});
+function background(){$("#background").hidden=!android?.backgroundAllowed||android.backgroundAllowed();}
+$("#background-go").onclick=()=>android.allowBackground();
+document.addEventListener("visibilitychange",()=>{if(!document.hidden)background();});
+$("#stats-go").onclick=wrap(async()=>{
+ const s=(await waitJob((await api("/api/stats",{})).job)).stats,root=$("#stats");view("channel");root.replaceChildren();
+ if(!s.usual){root.append(node("p","Пока мало роликов старше двух дней, чтобы сравнивать.","fine"));return;}
+ const line=(name,note)=>{const n=node("p",name);n.append(node("small"," "+note));root.append(n);};
+ root.append(node("p",`Обычно ролик набирает ${short(s.usual)} просмотров. Сравнил ${clips(s.count)}.`));
+ if(s.works.length){root.append(node("h2","По тайтлам"));s.works.forEach(x=>line(x.name,`${short(x.views)} обычно, ${clips(x.count)}`));}
+ if(s.hours.length){root.append(node("h2","Лучшее время выхода"));s.hours.forEach(x=>line(x.name+" ч",`${short(x.views)} обычно, ${clips(x.count)}`));}
+ if(s.notes.length){root.append(node("h2","Названия"));s.notes.forEach(x=>root.append(node("p",x+".")));}
+ root.append(node("h2","Самые популярные"));s.top.slice(0,5).forEach(v=>{const a=link("https://www.youtube.com/shorts/"+encodeURIComponent(v.id),v.title);a.className="rival";a.append(node("small",short(v.views)+" просмотров"));root.append(a);});
+ root.append(node("p",s.learned?`Учёл просмотры при выборе моментов: ${clips(s.learned)}.`:"Моменты начну подбирать по просмотрам, когда наберут их ролики, отправленные из версии 1.4 и новее.","fine"));
 });
 $("#vidiq").onsubmit=wrap(async()=>{
  const key=app.vidiq?"":$("#vidiq-key").value.trim();if(!app.vidiq&&!key)throw Error("Вставь ключ vidIQ.");
@@ -374,4 +434,6 @@ function alerts(){const all=app.alerts||[];if(all.length>told)status(all[all.len
 setInterval(async()=>{if(busy||document.hidden||dirty.size||!app.youtube)return;try{const n=(await api("/api/state")).alerts;if(n.length!==told&&!busy){await refresh();if(document.querySelector(".clip details[open]")===null)await showQueue();alerts();}}catch{}},120000);
 $("#forget").onclick=wrap(async()=>{if(!confirm("Отключить канал? Уже загруженные ролики останутся на YouTube."))return;await api("/api/youtube/forget",{});await refresh();});
 
-(async()=>{try{await refresh();if(app.active&&!watching){locks(true);try{const r=await waitJob(app.active);if(r.count!==undefined)finished(r);}finally{locks(false);}}else await showQueue();alerts();}catch(x){rest();status(x.message,true);}})();
+(async()=>{try{await refresh();if(app.active&&!watching){locks(true);try{const r=await waitJob(app.active);if(r.count!==undefined||r.planned!==undefined)finished(r);}finally{locks(false);}}
+ else if(app.unfinished){selected=app.unfinished;locks(true);try{await refresh();selected=app.unfinished;await goOn();}finally{locks(false);}}
+ else await showQueue();alerts();}catch(x){rest();status(x.message,true);}})();

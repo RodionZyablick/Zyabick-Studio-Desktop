@@ -40,6 +40,12 @@ a{color:var(--hit);text-underline-offset:3px}
 .go{display:block;width:100%;min-height:58px;padding:0 18px;border-radius:16px;background:var(--hit);color:#111;font-size:18px;font-weight:700}
 .go:active:not(:disabled){transform:scale(.985)}
 .go:disabled{background:#26262c;color:#85858f}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.field small{font-size:13px;color:var(--dim)}
+.moment{display:grid;grid-template-columns:96px 1fr 52px;gap:14px;align-items:center;padding:12px 0;border-bottom:1px solid var(--line);cursor:pointer}
+.moment img{width:96px;aspect-ratio:1;object-fit:cover;border-radius:12px;background:#26262c}
+.moment b{display:block;font-weight:600;overflow-wrap:anywhere}.moment small{display:block;margin-top:4px;font-size:13px;color:var(--dim)}
+.marked{outline:2px solid currentColor;outline-offset:-2px}
 .quiet{min-height:48px;padding:0 16px;border-radius:14px;background:#26262c;font-weight:600}
 .quiet:active:not(:disabled){background:#34343c}.quiet:disabled{opacity:.5}
 .go+.fine{margin:10px 2px 0}.go+.fine:empty{display:none}

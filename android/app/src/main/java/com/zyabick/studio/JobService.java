@@ -15,6 +15,9 @@ import android.os.Looper;
 import android.os.PowerManager;
 import android.util.Log;
 
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
 /** Keeps an export running with the screen off or another app in front. */
 public final class JobService extends Service {
     private static final String CHANNEL = "jobs", TEXT = "text";
@@ -24,6 +27,7 @@ public final class JobService extends Service {
     /** Set only after startForeground(), so it is always safe to stop. Main thread only. */
     private static JobService running;
     private PowerManager.WakeLock wake;
+    private String text = "";
 
     static void show(Context app, String text) {
         active = true;
@@ -37,7 +41,7 @@ public final class JobService extends Service {
     }
 
     static void update(Context app, String text) {
-        if (active) manager(app).notify(RUNNING, notification(app, "Монтаж", text, true));
+        if (active) manager(app).notify(RUNNING, notification(app, "Монтаж", text));
     }
 
     static void finish(Context app, int count) {
@@ -46,8 +50,13 @@ public final class JobService extends Service {
             if (!active && running != null) running.end();
         });
         if (count == -2) return;
-        String text = count < 0 ? "Монтаж не завершён. Открой приложение, чтобы увидеть причину." : "Готово роликов: " + count;
-        manager(app).notify(RESULT, notification(app, "ShiroCut", text, false));
+        String title = count == -3 ? "Моменты найдены" : count < 0 ? "Монтаж не завершён" : count == 0 ? "Роликов не вышло" : "Готово роликов: " + count;
+        String text = count == -3 ? "Открой и отметь, какие смонтировать." : count <= 0 ? "Открой приложение, чтобы увидеть причину." : "Открой и посмотри, что получилось.";
+        // Its own channel: the quiet one of the progress would hide the result.
+        NotificationManager manager = manager(app);
+        manager.createNotificationChannel(new NotificationChannel("results", "Монтаж готов", NotificationManager.IMPORTANCE_HIGH));
+        manager.notify(RESULT, new Notification.Builder(app, "results").setSmallIcon(R.drawable.ic_job).setContentTitle(title).setContentText(text)
+                .setContentIntent(open(app)).setAutoCancel(true).build());
     }
 
     /** A problem with an uploaded clip. Every one gets its own notification with sound. */
@@ -65,22 +74,40 @@ public final class JobService extends Service {
         return manager;
     }
 
-    private static Notification notification(Context app, String title, String text, boolean ongoing) {
-        PendingIntent open = PendingIntent.getActivity(app, 0, new Intent(app, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
+    private static PendingIntent open(Context app) {
+        return PendingIntent.getActivity(app, 0, new Intent(app, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
+    }
+
+    /** «Сцена 3 из 8 · 40%» is 30 percent of the whole montage; -1 when it is not known. */
+    static int percent(String text) {
+        Matcher scene = Pattern.compile("(\\d+) из (\\d+)").matcher(text), part = Pattern.compile("(\\d+)%").matcher(text);
+        int done = part.find() ? Integer.parseInt(part.group(1)) : 0;
+        if (!text.startsWith("Сцена ") || !scene.find()) return part.reset().find() ? Math.min(100, done) : -1;
+        int all = Math.max(1, Integer.parseInt(scene.group(2)));
+        return Math.min(100, ((Integer.parseInt(scene.group(1)) - 1) * 100 + done) / all);
+    }
+
+    private static Notification notification(Context app, String title, String text) {
         Notification.Builder builder = new Notification.Builder(app, CHANNEL).setSmallIcon(R.drawable.ic_job)
-                .setContentTitle(title).setContentText(text).setContentIntent(open)
-                .setOnlyAlertOnce(true).setOngoing(ongoing).setAutoCancel(!ongoing);
-        if (ongoing) builder.setProgress(0, 0, true);
+                .setContentTitle(title).setContentText(text).setContentIntent(open(app))
+                .setOnlyAlertOnce(true).setOngoing(true);
+        // Without it Android 12+ may show the notification only after ten seconds.
+        if (Build.VERSION.SDK_INT >= 31) builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE);
+        int percent = percent(text);
+        builder.setProgress(percent < 0 ? 0 : 100, Math.max(0, percent), percent < 0);
         return builder.build();
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        String text = intent == null ? "" : intent.getStringExtra(TEXT);
+        String said = intent == null ? null : intent.getStringExtra(TEXT);
+        text = said == null ? "" : said;
         // Android requires this call after startForegroundService(), even if the job is already over.
-        startForeground(RUNNING, notification(this, "Монтаж", text, true),
-                Build.VERSION.SDK_INT >= 35 ? ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING
-                        : ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+        if (!(Build.VERSION.SDK_INT >= 35 && front(ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING))
+                && !front(ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)) {
+            stopSelf();
+            return START_NOT_STICKY;
+        }
         running = this;
         if (!active) {
             end();
@@ -91,6 +118,17 @@ public final class JobService extends Service {
         return START_NOT_STICKY;
     }
 
+    /** False when Android does not allow this type now, for example after its six hours a day. */
+    private boolean front(int type) {
+        try {
+            startForeground(RUNNING, notification(this, "Монтаж", text), type);
+            return true;
+        } catch (RuntimeException e) {
+            Log.w("Zyabick", "Foreground type is refused: " + type, e);
+            return false;
+        }
+    }
+
     private void end() {
         running = null;
         stopForeground(STOP_FOREGROUND_REMOVE);
@@ -99,8 +137,8 @@ public final class JobService extends Service {
 
     @Override
     public void onTimeout(int startId, int type) {
-        // Android 15+ allows six hours a day for this kind of work.
-        end();
+        // Android 15+ allows six hours a day for every kind of work: go on as the other kind.
+        if (type != ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING || !active || !front(ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)) end();
     }
 
     @Override

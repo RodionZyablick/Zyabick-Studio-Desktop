@@ -39,6 +39,10 @@ class MediaCommandError(RuntimeError):
     pass
 
 
+class Killed(MediaCommandError):
+    pass
+
+
 class Cancelled(Exception):
     pass
 
@@ -65,6 +69,14 @@ def check():
 
 
 def run(cmd, path=None, env=None, tell=None):
+    """_run(), once more when the system itself has killed the program: phones do it to save memory."""
+    try:
+        return _run(cmd, path, env, tell)
+    except Killed:
+        return _run(cmd, path, env, tell)
+
+
+def _run(cmd, path=None, env=None, tell=None):
     """Output of a program. tell(line) gets every line at once instead."""
     with tempfile.TemporaryFile() as errors:
         with _guard:
@@ -89,6 +101,8 @@ def run(cmd, path=None, env=None, tell=None):
         if proc.returncode:
             check()
             errors.seek(0)
+            if proc.returncode == -9:
+                raise Killed('Телефону не хватило памяти. Закрой другие приложения и попробуй снова.')
             raise MediaCommandError(errors.read().decode('utf-8', errors='replace').strip()[-1800:] or 'Ошибка обработки видео.')
     return out
 
@@ -288,6 +302,81 @@ def interest(movement, levels, lines, duration):
     return result
 
 
+SONG = re.compile(r'^\W*(?:op(?:ening)?|ed|ending|intro|outro|credits|опенинг|эндинг|заставка|титры|интро)(?:\W|\d|$)', re.I)
+
+
+def chapters(source):
+    """Opening and ending as the file itself marks them."""
+    try:
+        found = json.loads(run([binary('ffprobe'), '-v', 'error', '-show_chapters', '-of', 'json', str(source)])).get('chapters') or []
+        spans = [(float(c['start_time']), float(c['end_time'])) for c in found if SONG.search(str((c.get('tags') or {}).get('title', '')))]
+    except (MediaCommandError, ValueError, KeyError, TypeError):
+        return []
+    return [(a, b) for a, b in spans if 20 <= b - a <= 200]
+
+
+def same_sound(levels, other, least=50):
+    """Stretches of `levels` that sound like a stretch of another episode: its opening and ending.
+
+    The loudness curves are compared at every shift, smoothed, so a different encoder does not matter."""
+    def curve(x):   # One value a second, without the overall volume.
+        return [sum(x[i:i + FPS]) / FPS for i in range(0, len(x) - FPS + 1, FPS)]
+    a, b = curve(levels), curve(other)
+    best = {}
+    for shift in range(-600, 601):
+        first, last = max(0, -shift), min(len(a), len(b) - shift)
+        if last - first < least:
+            continue
+        sx = sy = xx = yy = xy = 0.
+        for i in range(first, last):
+            x, y = a[i], b[i + shift]
+            sx += x; sy += y; xx += x * x; yy += y * y; xy += x * y
+            if i - first >= least:
+                p, q = a[i - least], b[i - least + shift]
+                sx -= p; sy -= q; xx -= p * p; yy -= q * q; xy -= p * q
+            if i - first >= least - 1:
+                vx, vy = xx - sx * sx / least, yy - sy * sy / least
+                # Silence is alike everywhere: a song has a curve of its own.
+                if vx > .8 * least and vy > .8 * least and xy - sx * sy / least > .93 * math.sqrt(vx * vy):
+                    best.setdefault(shift, []).append(i - least + 1)
+    spans = []
+    for starts in best.values():
+        begin = previous = starts[0]
+        for t in [*starts[1:], None]:
+            if t is None or t > previous + 3:
+                spans.append((float(begin), float(previous + least)))
+                begin = t
+            previous = t
+    joined = []
+    for a, b in sorted(spans):
+        if joined and a <= joined[-1][1] + 3:
+            joined[-1] = (joined[-1][0], max(b, joined[-1][1]))
+        else:
+            joined.append((a, b))
+    return [(a, b) for a, b in joined if b - a <= 240]
+
+
+def music(levels, lines, duration):
+    """An opening or ending by its sound alone: about 90 seconds of louder sound without a pause, near the ends of an episode."""
+    heard = sorted(x for x in levels if x > -60)
+    if duration < 1080 or not heard:
+        return []
+    size, usual, found = 87 * FPS, heard[len(heard) // 2], []
+    quiet, total = [0], [0.]
+    for x in levels:
+        quiet.append(quiet[-1] + (x < usual))
+        total.append(total[-1] + max(-60., x))
+    for first, last in ((0, 420), (duration - 330, duration)):
+        best = None
+        for i in range(max(0, int(first * FPS)), min(len(levels) - size, int(last * FPS))):
+            loud = (total[i + size] - total[i]) / size - usual
+            if quiet[i + size] - quiet[i] <= .04 * size and loud >= 3 and (best is None or loud > best[0]):
+                best = loud, i / FPS
+        if best:
+            found.append((best[1], best[1] + size / FPS))
+    return found
+
+
 def shots(ff, source, vid, start, length):
     """Times when the picture changes to another shot. Without them the plan still works from speech."""
     early = lead(source, start)
@@ -305,7 +394,7 @@ def shots(ff, source, vid, start, length):
 TAKE_MIN, TAKE_MAX = 7.0, 14.0
 TOTAL = 32.0  # The channel's own Shorts last 31-33 seconds, however many takes they have.
 # Seconds left out between takes: least, most, and from where a longer jump begins to cost.
-SKIPS = {'close': (3.0, 20.0, 8.0), 'wide': (8.0, 35.0, 20.0)}
+SKIPS = {'close': (3.0, 20.0, 8.0), 'smooth': (5.0, 10.0, 8.0), 'wide': (8.0, 35.0, 20.0)}
 TAKES = (2, 3, 4)
 SHORTEST = 2 * TAKE_MIN + SKIPS['close'][0]
 
@@ -321,6 +410,8 @@ def montage_plan(duration, start, end, movement, lines, changes=(), takes=0, str
     first, last = math.ceil(max(0, start) * 30 - 1e-6), math.floor(min(duration, end) * 30 + 1e-6)
     lines = sorted(x for x in lines if x[0] < end + 3 and x[1] > start - 3)
     changes = sorted(x for x in changes if start <= x <= end)
+    # A join on a change of the picture looks like an ordinary cut of the episode itself.
+    hidden = 1.8 if skip == 'smooth' else .6
     prefix = [0.0]
     for value in movement:
         prefix.append(prefix[-1] + value)
@@ -351,7 +442,7 @@ def montage_plan(duration, start, end, movement, lines, changes=(), takes=0, str
         t = frame / 30
         cost = broken(t)
         if any(-.01 <= t - x <= .04 for x in changes):
-            cost -= .6
+            cost -= hidden
         elif any(.01 < x - t < .4 for x in changes):
             cost += 1  # A flash of the previous shot.
         return cost
@@ -360,7 +451,7 @@ def montage_plan(duration, start, end, movement, lines, changes=(), takes=0, str
         t = frame / 30
         cost = broken(t)
         if any(-.01 <= x - t <= .04 for x in changes):
-            cost -= .6
+            cost -= hidden
         elif any(.01 < t - x < .4 for x in changes):
             cost += 1
         return cost
@@ -472,8 +563,8 @@ ENERGY = {'off': (0, 0), 'soft': (.06, 4.0), 'strong': (.11, 2.5)}
 PUSH = .45
 
 
-def punches(segments, lines, energy):
-    """[(second, size)]: at the start, at every join and on the strongest lines. lines: [(start, strength)]."""
+def punches(segments, lines, energy, joined=True):
+    """[(second, size)]: at the start, at every join (unless it has to stay unnoticed) and on the strongest lines. lines: [(start, strength)]."""
     size, apart = ENERGY[energy]
     if not size:
         return []
@@ -481,9 +572,9 @@ def punches(segments, lines, energy):
     for _, length in segments:
         joins.append(round(t, 3))
         t += length
-    chosen = list(joins)
+    chosen = list(joins) if joined else joins[:1]
     for power, start in sorted(((s, a) for a, s in lines if s >= 2), key=lambda x: (-x[0], x[1])):
-        if all(abs(start - x) >= apart for x in chosen) and start < t - 1:
+        if all(abs(start - x) >= apart for x in chosen + joins) and start < t - 1:
             chosen.append(round(start, 3))
     return [(x, size) for x in sorted(chosen)]
 
@@ -557,19 +648,52 @@ def banner_graph(video, number, place, ass):
             f"[{video}]{ass}[text];[text][banner]overlay={x}:{y}:eof_action=pass:enable='between(t,{at},{at + BANNER_SECONDS})',format=yuv420p[v]")
 
 
-def render(source, folder, segments, vid, audio, width, height, fps, crop, name, tell=lambda percent: None, moments=(), banner=None):
+def joints(source, vid, segments, lines, duration):
+    """[(seconds of common sound on each side, seconds of a dissolve)] for every join, so that it is hardly noticed.
+
+    The sound of one take flows into the next where nobody speaks. The picture dissolves only
+    when the shot itself does not change there: a cut between two shots is already natural."""
+    found = []
+    for (a, n), (b, _) in zip(segments, segments[1:]):
+        end = a + n
+        if b < end:   # The best moment in front of its own scene: an honest cut.
+            found.append((.05, 0))
+            continue
+        after = min((x for x, y in lines if y > end + .05), default=duration) - end
+        before = b - max((y for x, y in lines if x < b - .05), default=0)
+        side = round(max(.06, min(.45, after, before, duration - end, b, lead(source, b) - .02)), 3)
+        cut = lambda t: any(abs(x - t) <= .07 for x in shots(binary('ffmpeg'), source, vid, max(0, t - .3), .6))
+        found.append((side, 0 if cut(b) and cut(end) else .2))
+    return found
+
+
+def render(source, folder, segments, vid, audio, width, height, fps, crop, name, tell=lambda percent: None, moments=(), banner=None, joins=()):
     """Cut, join and burn Short.ass in one pass: faster than three encodes, and nothing is lost between them."""
     inputs, chains = [], []
+    joins = list(joins) or [(0, 0)] * (len(segments) - 1)
     for n, (start, length) in enumerate(segments):
         early = math.floor(lead(source, start) * fps) / fps
+        # What the neighbours share: sound on both sides of a join, pictures of a dissolve.
+        (before, melt), (after, melted) = joins[n - 1] if n else (0, 0), joins[n] if n < len(joins) else (0, 0)
+        ahead, behind = min(round(melt / 2 * fps), round(early * fps)), round(melted / 2 * fps)
         inputs += ['-ss', f'{start - early:.6f}', '-t', f'{early + length + 1:.6f}', '-i', str(source)]
-        chains.append(f'[{n}:{vid}]{framing(width, height, crop)},setsar=1,fps={fps}:start_time=0,trim=start_frame={round(early * fps)},tpad=stop_mode=clone:stop_duration=2,'
-                      f'setpts=PTS-STARTPTS,trim=end_frame={round(length * fps)},setpts=PTS-STARTPTS[v{n}]')
-        sound = f'[{n}:{audio}]aresample=48000:async=1:first_pts=0,atrim=start_sample={round(early * 48000)},asetpts=PTS-STARTPTS,' if audio is not None else 'anullsrc=r=48000:cl=stereo,'
-        fade = f',afade=t=in:d=0.05,afade=t=out:st={length - .15:.6f}:d=0.15' if len(segments) > 1 else ''
-        chains.append(f'{sound}aformat=sample_fmts=fltp:channel_layouts=stereo,apad,atrim=end_sample={round(length * 48000)},asetpts=PTS-STARTPTS{fade}[a{n}]')
+        chains.append(f'[{n}:{vid}]{framing(width, height, crop)},setsar=1,fps={fps}:start_time=0,trim=start_frame={round(early * fps) - ahead},tpad=stop_mode=clone:stop_duration=2,'
+                      f'setpts=PTS-STARTPTS,trim=end_frame={round(length * fps) + ahead + behind},setpts=PTS-STARTPTS,settb=1/{fps}[v{n}]')
+        sound = f'[{n}:{audio}]aresample=48000:async=1:first_pts=0,atrim=start_sample={round((early - before) * 48000)},asetpts=PTS-STARTPTS,' if audio is not None else 'anullsrc=r=48000:cl=stereo,'
+        fade = f',afade=t=in:d=0.05,afade=t=out:st={length - .15:.6f}:d=0.15' if len(segments) > 1 and not before and not after else ''
+        chains.append(f'{sound}aformat=sample_fmts=fltp:channel_layouts=stereo,apad,atrim=end_sample={round((length + before + after) * 48000)},asetpts=PTS-STARTPTS{fade}[a{n}]')
     fonts = ':fontsdir=fonts' if (Path(folder) / 'fonts').is_dir() else ''
-    chains.append(''.join(f'[v{n}][a{n}]' for n in range(len(segments))) + f'concat=n={len(segments)}:v=1:a=1[joined][a]')
+    video, heard, played = 'v0', 'a0', round(segments[0][1] * fps)
+    for n, (side, melt) in enumerate(joins, 1):
+        frames = 2 * round(melt / 2 * fps)
+        if frames:
+            # Both sides give half of the dissolve, so its middle stays where the cut would be.
+            chains.append(f'[{video}][v{n}]xfade=transition=fade:duration={frames / fps:.6f}:offset={(played - frames // 2) / fps:.6f},settb=1/{fps}[p{n}]')
+        else:
+            chains.append(f'[{video}][v{n}]concat=n=2:v=1:a=0,settb=1/{fps}[p{n}]')
+        chains.append(f'[{heard}][a{n}]acrossfade=d={2 * side:.6f}:c1=qsin:c2=qsin[s{n}]' if side else f'[{heard}][a{n}]concat=n=2:v=0:a=1[s{n}]')
+        video, heard, played = f'p{n}', f's{n}', played + round(segments[n][1] * fps)
+    chains.append(f'[{video}]null[joined];[{heard}]anull[a]')
     zoom = pushed(moments, width, height, fps) + ',' if moments else ''
     inputs += banner_input(banner)
     chains.append(banner_graph('joined', len(segments), banner, f'{zoom}ass=Short.ass{fonts}'))

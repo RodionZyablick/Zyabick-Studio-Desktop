@@ -9,6 +9,7 @@ import asr
 import autocut
 import studio
 import styles
+import taste
 import titles
 
 @dataclass
@@ -25,11 +26,12 @@ def quantile(x,q):
 
 MOST=50
 
-def find_scenes(duration,moves,cues,target=44,maximum=8,sensitivity='normal',width=60.,tight=None,shown=(),every=False):
+def find_scenes(duration,moves,cues,target=44,maximum=8,sensitivity='normal',width=60.,tight=None,shown=(),every=False,worth=None):
     """The best `maximum` windows that do not overlap; fewer only if the video has no more room.
 
     'strict' keeps just the scenes that stand out. tight: how narrow a window may get so that all of them fit.
     shown: [(start,end)] of earlier clips of this video; fresh places win over them.
+    worth: window -> extra points for what movement and sound do not tell.
     every: all the windows of this width instead, for harvest()."""
     n=len(moves)
     width=min(width,math.floor(duration*30)/30)
@@ -76,7 +78,9 @@ def find_scenes(duration,moves,cues,target=44,maximum=8,sensitivity='normal',wid
             if not strict and (len(moves) and empty[j]-empty[i]>.4*(j-i) or merged and speech<.05):continue
             seen=sum(max(0.,min(end,b)-max(start,a)) for a,b in shown)
             # Reward dialogue and sustained action; isolated flashes barely move the window mean.
-            yield Window(start,end,.62*m+.38*hits+min(.70,speech)*10-12*min(1.,seen/32),m,speech)
+            w=Window(start,end,.62*m+.38*hits+min(.70,speech)*10-12*min(1.,seen/32),m,speech)
+            if worth and not strict:w.score+=worth(w)
+            yield w
 
     if every:return list(windows(width))
     if strict:return standouts(list(windows(width)),maximum)
@@ -192,10 +196,17 @@ def captions(folder,cues,style,accent,font='',top=''):
 
 def process(source,out,work,entities='',srt=None,lang='',maximum=8,target=None,
             sensitivity='normal',crop=False,mute=False,model='small',width=1080,progress=print,demo=False,edit_style='montage',
-            look='classic',event='',part=None,speech=None,font='',trends=None,opening='line',top=True,write=None,takes=0,skip='wide',shown=(),energy='off',banner=None):
+            look='classic',event='',part=None,speech=None,font='',trends=None,opening='line',top=True,write=None,takes=0,skip='smooth',shown=(),energy='off',banner=None,
+            songs=(),heard=(),known=None,scout=None,marks=(),info=None,texts=None,choose=False,planned=None,about=None):
     """takes: number of takes in a montage, 0 decides by the scene. skip: how much is left out between them. A montage ignores target.
     shown: [(start,end)] of this video in earlier montages, to be avoided.
-    energy: a key of autocut.ENERGY. banner: a prepared PNG, shown once in every clip where it covers least."""
+    energy: a key of autocut.ENERGY. banner: a prepared PNG, shown once in every clip where it covers least.
+    songs: [(start,end)] never to be used, on top of what is found here. heard: loudness curves of other episodes of this title.
+    known: a file that keeps the slow analysis of this video for the next time.
+    scout(vid,duration,cues) -> mind.checked(...) or None. marks: examples for taste.judge.
+    info: season, episode and so on for the texts. texts(work) -> (trends, write), when the title may still change.
+    choose: stop before cutting, with the clips in state "planned". planned(): called at that point; may return a new path of the source.
+    about: more fields for queue.json."""
     source,out=Path(source).resolve(),Path(out).resolve()
     if not source.is_file() or not studio.clean(work):
         raise ValueError('Нужны локальный файл и название произведения.')
@@ -214,62 +225,191 @@ def process(source,out,work,entities='',srt=None,lang='',maximum=8,target=None,
     duration,vid,audio=autocut.probe(source,autocut.binary('ffprobe'))
     if montage and duration<autocut.SHORTEST:raise ValueError(f'Для монтажа из фрагментов нужно видео от {autocut.SHORTEST:.0f} секунд.')
     if not montage and duration<target:raise ValueError('Исходник короче выбранной длительности.')
-    inside=None if srt else autocut.own_subtitles(source,autocut.binary('ffprobe'),audio)
-    own=studio.read_ass(autocut.run([autocut.binary('ffmpeg'),'-v','error','-nostdin','-i',str(source),'-map',f'0:{inside}','-f','ass','-'])) if inside is not None else []
-    progress('Читаю субтитры исходника…' if srt or own else 'Распознаю речь один раз для всего исходника…')
-    if not srt and not own and audio is None:raise ValueError('У видео нет звука. Выбери SRT исходника.')
-    cues=studio.read_srt(srt) if srt else own or speech.cues(source,progress,audio) if own or speech and speech.ready() else studio.transcribe(source,model,lang)
+    kept=recall(known)
+    if kept:
+        progress('Эта серия уже разобрана, беру готовое')
+        cues,motion,levels=kept
+    else:
+        inside=None if srt else autocut.own_subtitles(source,autocut.binary('ffprobe'),audio)
+        own=studio.read_ass(autocut.run([autocut.binary('ffmpeg'),'-v','error','-nostdin','-i',str(source),'-map',f'0:{inside}','-f','ass','-'])) if inside is not None else []
+        progress('Читаю субтитры исходника…' if srt or own else 'Распознаю речь один раз для всего исходника…')
+        if not srt and not own and audio is None:raise ValueError('У видео нет звука. Выбери SRT исходника.')
+        cues=studio.read_srt(srt) if srt else own or speech.cues(source,progress,audio) if own or speech and speech.ready() else studio.transcribe(source,model,lang)
+        progress('Анализирую движение и речевые окна…')
+        try:
+            motion=autocut.scan(autocut.binary('ffmpeg'),source,vid,0,duration)
+        except autocut.MediaCommandError as exc:
+            raise ValueError('Видео открылось, но не удалось прочитать кадры. Попробуй другую копию исходника.') from exc
+        levels=[]
+        if montage and audio is not None:
+            progress('Слушаю, где накал…')
+            levels=autocut.loudness(autocut.binary('ffmpeg'),source,audio)
+        if known and cues and montage:
+            Path(known).parent.mkdir(exist_ok=True)
+            write_json(known,{'cues':[[c.start,c.end,c.words,c.marks] for c in cues],'motion':[round(x,2) for x in motion],'levels':[round(x,1) for x in levels]})
     if style.karaoke:cues=studio.spoken(cues)
     if not cues:raise ValueError('Не нашёл реплик. Для обязательных субтитров добавь свой SRT.')
-    progress('Анализирую движение и речевые окна…')
-    try:
-        motion=autocut.scan(autocut.binary('ffmpeg'),source,vid,0,duration)
-    except autocut.MediaCommandError as exc:
-        raise ValueError('Видео открылось, но не удалось прочитать кадры. Попробуй другую копию исходника.') from exc
+    songs=[tuple(x) for x in songs]
     if montage:
-        progress('Слушаю, где накал…')
-        levels=autocut.loudness(autocut.binary('ffmpeg'),source,audio) if audio is not None else []
+        progress('Ищу опенинг и эндинг')
+        songs+=autocut.chapters(source) if not demo else []
+        for other in heard:songs+=autocut.same_sound(levels,other)
+        half=lambda x:(x[0]+x[1])/2<duration/2
+        songs+=[x for x in autocut.music(levels,(),duration) if not any(half(x)==half(y) for y in songs)]
+    found=None
+    if scout:
+        progress('Gemini смотрит серию')
+        found=scout(vid,duration,cues)
+    if found:songs+=found['songs']
+    songs=united(songs,duration)
+    # Words of a song are neither a reason to choose a place nor captions.
+    cues=[c for c in cues if shared([(c.start,c.end)],songs)<.5*(c.end-c.start)]
+    if not cues:raise ValueError('Кроме песен, реплик не нашлось. Проверь, какие места вырезаны.')
+    if montage:
         motion=autocut.interest(motion,levels,[(c.start,c.end) for c in cues],duration)
+        for a,b in songs:
+            for i in range(round(a*autocut.FPS),min(len(motion),round(b*autocut.FPS))):motion[i]=0.
+    info=dict(info or {})
+    if found:
+        # What the user or the name of the file says is stronger than a guess.
+        info={**{k:found[k] for k in ('season','episode','original','characters') if found[k]},**{k:v for k,v in info.items() if v}}
+        if found['sure'] and info.pop('guess',False) and found['name']:work=found['name']
+    info.pop('guess',None)
+    if texts:trends,write=texts(work)
+    moments=found['moments'] if found else []
+    liking=taste.judge(marks) if marks else None
+    strong=[(c.start,min(4,titles.strength(c.words))) for c in cues if titles.strength(c.words)>=2]
+    def worth(w):
+        points=min(4,.25*sum(s for t,s in strong if w.start<=t<w.end)*60/(w.end-w.start))
+        # The whole moment has to fit: half of a joke is not a joke.
+        points+=max((1.6*(m['score']-3)*(max(0,min(w.end,m['end'])-max(w.start,m['start']))/(m['end']-m['start']))**2 for m in moments),default=0)
+        return points+(liking(taste.features(w,cues)) if liking else 0)
+    if not montage:worth=None
     # A montage needs room for what is skipped between the takes.
-    windows=find_scenes(duration,motion,cues,autocut.SHORTEST,maximum,sensitivity,ROOM[skip][takes],TIGHT[skip][takes],shown) if montage else find_scenes(duration,motion,cues,target,maximum,sensitivity,shown=shown)
+    windows=find_scenes(duration,motion,cues,autocut.SHORTEST,maximum,sensitivity,ROOM[skip][takes],TIGHT[skip][takes],shown,worth=worth) if montage else find_scenes(duration,motion,cues,target,maximum,sensitivity,shown=shown)
     out.mkdir(parents=True,exist_ok=False)
-    manifest={'source':source.name,'title':work,'privacy':'demo_only' if demo else 'local_only','results':[],'source_seconds':duration,'edit_style':edit_style,'look':look,'wanted':maximum}
+    manifest={'source':source.name,'title':work,'privacy':'demo_only' if demo else 'local_only','results':[],'source_seconds':duration,'edit_style':edit_style,'look':look,'wanted':maximum,
+              'songs':[[round(a,1),round(b,1)] for a,b in songs],**(about or {}),**({'choosing':True} if choose else {})}
     avoid=[(a,b,4) for a,b in shown]
     p={'work':work,'entities':entities,'event':event,'part':part,'look':look,'width':width,'crop':crop,'mute':mute,'font':font,'opening':opening,'top':top,
-       'energy':energy,'banner':BANNER if banner else '','takes':takes,'skip':skip,'target':target,'montage':montage,'duration':duration,'vid':vid,'audio':audio}
+       'energy':energy,'banner':BANNER if banner else '','takes':takes,'skip':skip,'target':target,'montage':montage,'duration':duration,'vid':vid,'audio':audio,
+       'songs':songs,'moments':moments,'info':info}
     if banner:shutil.copyfile(banner,out/BANNER)
     if montage and not demo:
-        # Everything remix() needs to make another version without listening to the whole video again.
-        write_json(out/PROJECT,{**p,'motion':[round(x,2) for x in motion],'cues':[[c.start,c.end,c.words,c.marks] for c in cues]})
+        # Everything render_planned() and remix() need without listening to the whole video again.
+        write_json(out/PROJECT,{**p,'levels':[round(x) for x in levels],'motion':[round(x,2) for x in motion],'cues':[[c.start,c.end,c.words,c.marks] for c in cues]})
     p.update(motion=motion,cues=cues)
-    used=set()
+    write_json(out/'queue.json',manifest)
+    try:
+        plans=[]
+        for n,w in enumerate(windows,1):
+            autocut.check()
+            progress(f'Выбираю фрагменты: {n} из {len(windows)}')
+            try:segments=plan_scene(p,source,w.start,w.end,avoid)
+            except ValueError:segments=None   # The clip itself will tell what is wrong.
+            if not segments or shared([(a,a+n) for a,n in segments],songs)<=1:plans.append((w,segments))
+        if montage and sensitivity!='strict' and len(plans)<maximum:
+            # Separate scenes have run out: neighbours share a scene, but not the takes.
+            progress('Ищу ещё моменты…')
+            options=find_scenes(duration,motion,cues,autocut.SHORTEST,maximum,sensitivity,ROOM[skip][3],shown=shown,every=True,worth=worth)
+            p['changes']=autocut.shots(autocut.binary('ffmpeg'),source,vid,0,duration)
+            more=harvest(p,source,options,maximum,avoid,lambda n:progress(f'Ищу моменты: {n} из {maximum}'))
+            if len(more)>len(plans):plans=more
+        strongest=sorted(range(len(plans)),key=lambda n:-plans[n][0].score)
+        for i,(w,segments) in enumerate(plans,1):
+            row={'folder':f'Short_{i:02d}','window':asdict(w),'rank':strongest.index(i-1)+1,'state':'planned','plan':segments}
+            if montage:row['features']=taste.features(w,cues)
+            best=max(moments,key=lambda m:shared([(m['start'],m['end'])],[(a,a+n) for a,n in segments or ()])/(m['end']-m['start']),default=None)
+            if best and segments and shared([(best['start'],best['end'])],[(a,a+n) for a,n in segments])>=.4*(best['end']-best['start']):row['why']=best['why']
+            manifest['results'].append(row)
+        write_json(out/'queue.json',manifest)
+        if planned:source=Path(planned() or source)
+        if choose:
+            for n,row in enumerate(manifest['results'],1):
+                progress(f'Готовлю список: {n} из {len(plans)}')
+                preview(p,source,out,row)
+            write_json(out/'queue.json',manifest)
+            return len(plans)
+    except autocut.Cancelled:
+        manifest['results']=[];write_json(out/'queue.json',manifest)
+        raise
+    return render_planned(out,source,None,trends,write,progress,p)
+
+def united(spans,duration):
+    joined=[]
+    for a,b in sorted((max(0.,float(a)),min(duration,float(b))) for a,b in spans):
+        if b<=a:continue
+        if joined and a<=joined[-1][1]+1:joined[-1]=(joined[-1][0],max(b,joined[-1][1]))
+        else:joined.append((a,b))
+    return joined
+
+def recall(known):
+    """The analysis of this very video from an earlier montage: (cues, motion, levels) or None."""
+    try:
+        x=json.loads(Path(known).read_text(encoding='utf-8'))
+        return [studio.Cue(a,b,w,tuple(tuple(m) for m in marks)) for a,b,w,marks in x['cues']],x['motion'],x['levels']
+    except (OSError,ValueError,KeyError,TypeError):return None
+
+def load_project(out):
+    p=json.loads((Path(out)/PROJECT).read_text(encoding='utf-8'))
+    p['cues']=[studio.Cue(a,b,w,tuple(tuple(m) for m in marks)) for a,b,w,marks in p['cues']]
+    return p
+
+def whole_lines(cues,pairs):
+    """Whole lines make better titles than lines cut by the edge of the clip."""
+    return [c for c in cues if any(a-.05<=c.start and c.end<=b+.05 for a,b in pairs)]
+
+def preview(p,source,out,row):
+    """What the list before cutting shows: a frame, the first lines and the time."""
+    segments=row['plan'] or [(row['window']['start'],30)]
+    (out/PREVIEWS).mkdir(exist_ok=True)
+    style=styles.get(p['look']);at=segments[0][0]+min(1.5,segments[0][1]/3);early=autocut.lead(source,at)
+    try:
+        autocut.run([autocut.binary('ffmpeg'),'-v','error','-nostdin','-y','-ss',f'{at-early:.3f}','-i',str(source),'-map',f'0:{p["vid"]}','-an','-vf',
+                     f'trim=start={early:.3f},'+autocut.framing(240,240*style.height//style.width//2*2,p['crop'] or style.crop),'-frames:v','1','-q:v','5',str(out/PREVIEWS/(row['folder']+'.jpg'))])
+    except autocut.MediaCommandError:pass
+    row['source_spans']=[[round(a,3),round(a+n,3)] for a,n in segments]
+    row['lines']=[c.words for c in whole_lines(p['cues'],row['source_spans'])][:4]
+
+def render_planned(out,source,clips=None,trends=None,write=None,progress=print,p=None):
+    """Cut the planned clips; only `clips` when given, the other plans are dropped. Goes on where an interrupted montage stopped."""
+    out=Path(out);manifest=json.loads((out/'queue.json').read_text(encoding='utf-8'));p=p or load_project(out)
     def save():write_json(out/'queue.json',manifest)
+    manifest.pop('choosing',None)
+    if clips is not None:manifest['results']=[r for r in manifest['results'] if r['state']!='planned' or r['folder'] in clips]
+    waiting=[r for r in manifest['results'] if r['state']=='planned'];used=used_hooks(out,manifest)
+    avoid=[(a,b,4) for r in manifest['results'] if r['state']=='ready_for_review' for a,b in r['source_spans']]
     save()
-    plans=[None]*len(windows)
-    if montage and sensitivity!='strict' and len(windows)<maximum:
-        # Separate scenes have run out: neighbours share a scene, but not the takes.
-        progress('Ищу ещё моменты…')
-        options=find_scenes(duration,motion,cues,autocut.SHORTEST,maximum,sensitivity,ROOM[skip][3],shown=shown,every=True)
-        p['changes']=autocut.shots(autocut.binary('ffmpeg'),source,vid,0,duration)
-        more=harvest(p,source,options,maximum,avoid,lambda n:progress(f'Ищу моменты: {n} из {maximum}'))
-        if len(more)>len(windows):windows,plans=[w for w,_ in more],[s for _,s in more]
-    strongest=sorted(range(len(windows)),key=lambda n:-windows[n].score)
-    for i,w in enumerate(windows,1):
-        folder=out/f'Short_{i:02d}'
-        row={'folder':folder.name,'window':asdict(w),'rank':strongest.index(i-1)+1,'state':'rendering'}
-        manifest['results'].append(row);save()
-        progress(f'Сцена {i} из {len(windows)}')
-        try:row.update(make_clip(p,source,folder,i,lambda:plans[i-1] or plan_scene(p,source,w.start,w.end,avoid),used,trends,write,lambda m:progress(f'Сцена {i} из {len(windows)} · {m}')))
+    if hasattr(write,'prepare'):
+        write.prepare({int(r['folder'][-2:]):whole_lines(p['cues'],[(a,a+n) for a,n in r['plan']]) for r in waiting if r['plan']})
+    for i,row in enumerate(waiting,1):
+        name=f'Сцена {i} из {len(waiting)}';folder=out/row['folder'];segments=row['plan'] and [tuple(x) for x in row['plan']];w=row['window']
+        row['state']='rendering';save()
+        progress(name)
+        shutil.rmtree(folder,ignore_errors=True)
+        try:
+            autocut.check()
+            result=make_clip(p,Path(source),folder,int(row['folder'][-2:]),lambda:segments or plan_scene(p,source,w['start'],w['end'],avoid),used,trends,write,lambda m:progress(f'{name} · {m}'))
         except autocut.Cancelled:
-            # Finished clips stay, the unfinished one goes.
-            manifest['results'].pop();save()
+            # Finished clips stay, the others go.
+            manifest['results']=[r for r in manifest['results'] if r['state'] not in ('planned','rendering')];save()
             shutil.rmtree(folder,ignore_errors=True)
             raise
-        save()
+        row.pop('plan',None);row.pop('lines',None);row.update(result);save()
+    shutil.rmtree(out/PREVIEWS,ignore_errors=True)
     ready=sum(r['state']=='ready_for_review' for r in manifest['results'])
-    progress(f'Готово к проверке: {ready} из {len(windows)}. Ничего не загружено.')
+    progress(f'Готово к проверке: {ready} из {len(manifest["results"])}. Ничего не загружено.')
     return ready
 
+def used_hooks(out,manifest,but=None):
+    used=set()
+    for r in manifest['results']:
+        if r is not but:
+            try:used.add(titles._key(json.loads((out/r['folder']/'YouTube.json').read_text(encoding='utf-8'))['hooks'][0]))
+            except (OSError,ValueError,KeyError,IndexError):pass
+    return used
+
+PREVIEWS='previews'
 PROJECT='project.json'
 BANNER='banner.png'
 # How many seconds of a clip its neighbours may have shown: first none, then a little if the clips do not add up.
@@ -295,7 +435,7 @@ def harvest(p,source,options,maximum,avoid=(),tell=lambda n:None):
     """Up to `maximum` clips from the whole video as [(window, segments)] in its order.
     Windows may overlap, the takes of different clips (almost) do not."""
     options=[w for i,w in enumerate(sorted(options,key=lambda w:w.start)) if i%5==0]
-    empty=dull(p['motion'],p['cues'],p['duration']);taken=[];found=[];least={}
+    empty=united([*dull(p['motion'],p['cues'],p['duration']),*p.get('songs',())],p['duration']);taken=[];found=[];least={}
     for limit in REPEATS:
         # What a window could not avoid repeating before, it will not avoid now: more is taken since.
         live=[w for w in options if least.get(w.start,0)<=limit]
@@ -316,13 +456,15 @@ def harvest(p,source,options,maximum,avoid=(),tell=lambda n:None):
             taken+=spans;found.append((w,segments));tell(len(found))
     return sorted(found,key=lambda x:x[1][-1][0])
 # Seconds of a scene to choose takes from, by the number of takes.
-ROOM={'close':{0:75.,2:50.,3:70.,4:90.},'wide':{0:105.,2:65.,3:95.,4:125.}}
+ROOM={'close':{0:75.,2:50.,3:70.,4:90.},'smooth':{0:75.,2:50.,3:70.,4:90.},'wide':{0:105.,2:65.,3:95.,4:125.}}
 # The least that still leaves a choice, when many clips are wanted from one video.
-TIGHT={'close':{0:45.,2:38.,3:45.,4:50.},'wide':{0:55.,2:42.,3:55.,4:65.}}
+TIGHT={'close':{0:45.,2:38.,3:45.,4:50.},'smooth':{0:48.,2:40.,3:48.,4:58.},'wide':{0:55.,2:42.,3:55.,4:65.}}
 
 def plan_scene(p,source,start,end,avoid=()):
     cues=p['cues'];karaoke=styles.get(p['look']).karaoke
     if p['montage']:
+        # Songs never, praised moments with pleasure.
+        avoid=[*avoid,*((a,b,40) for a,b in p.get('songs',())),*((m['start'],m['end'],-.35*max(0,m['score']-3)) for m in p.get('moments',()))]
         changes=p['changes'] if 'changes' in p else autocut.shots(autocut.binary('ffmpeg'),source,p['vid'],start,end-start)
         segments=autocut.montage_plan(p['duration'],start,end,p['motion'],[(c.start,c.end,c.words) for c in cues],changes,p['takes'],titles.strength,avoid,p.get('skip','close'))
     else:segments=autocut.continuous_plan(p['duration'],p['target'],start,end,p['motion'],[(c.start,c.end) for c in cues if c.start<end and c.end>start],
@@ -345,10 +487,9 @@ def make_clip(p,source,folder,number,plan,used,trends,write,progress):
         stage='подготовить субтитры и описание'
         headline=''
         if style.karaoke:
-            # Whole lines make better titles than lines cut by the edge of the clip.
-            whole=[c for c in cues if any(a-.05<=c.start and c.end<=b+.05 for a,b in pairs)]
+            whole=whole_lines(cues,pairs)
             share=p['part']+number-1 if p['part'] else None
-            meta=titles.compose(work,whole,number,event,share,p['entities'],used,trends)
+            meta=titles.compose(work,whole,number,event,share,p['entities'],used,trends,p.get('info'))
             if write:
                 progress('пишу тексты')
                 meta=write(meta,work,whole or timed,number,event,share)
@@ -361,14 +502,15 @@ def make_clip(p,source,folder,number,plan,used,trends,write,progress):
         else:
             meta=studio.metadata(folder,work,event or hook_for(timed,number,used),p['entities'],timed)
         captions(folder,timed,style,titles.find(work)['accent'],p['font'],headline)
-        punches=autocut.punches(segments,[(c.start,titles.strength(c.words)) for c in timed],p.get('energy','off')) if style.karaoke else ()
+        punches=autocut.punches(segments,[(c.start,titles.strength(c.words)) for c in timed],p.get('energy','off'),p.get('skip')!='smooth') if style.karaoke else ()
+        joins=autocut.joints(source,p['vid'],segments,[(c.start,c.end) for c in cues],p['duration']) if style.karaoke and p.get('skip')=='smooth' and len(segments)>1 else ()
         place=None
         if p.get('banner'):
             stage='поставить баннер';picture=folder.parent/p['banner']
             place=autocut.banner_place(source,segments,p['vid'],crop,width,height,picture,[(c.start,c.end,titles.strength(c.words)) for c in timed],style.karaoke)
             row['banner']={'at':round(place[3],2),'seconds':autocut.BANNER_SECONDS}
         stage='сохранить MP4 с субтитрами'
-        if style.karaoke:autocut.render(source,folder,segments,p['vid'],None if p['mute'] else p['audio'],width,height,style.fps,crop,'Short_Pending.mp4',lambda n:progress(f'{n}%'),punches,place)
+        if style.karaoke:autocut.render(source,folder,segments,p['vid'],None if p['mute'] else p['audio'],width,height,style.fps,crop,'Short_Pending.mp4',lambda n:progress(f'{n}%'),punches,place,joins)
         else:burn(folder,width,place)
         stage='проверить финальный MP4'
         seconds=media_check(folder,length,width,'Short_Pending.mp4',height)
@@ -422,21 +564,16 @@ SWAPPED=('source_spans','title','seconds','banner')
 
 def remix(out,clip,source,trends=None,write=None,progress=print):
     """Another version of a finished clip from the same scene. The present one stays beside it as "<clip>.old"."""
-    out=Path(out);manifest=json.loads((out/'queue.json').read_text(encoding='utf-8'));p=json.loads((out/PROJECT).read_text(encoding='utf-8'))
-    p['cues']=[studio.Cue(a,b,w,tuple(tuple(m) for m in marks)) for a,b,w,marks in p['cues']]
+    out=Path(out);manifest=json.loads((out/'queue.json').read_text(encoding='utf-8'));p=load_project(out)
     row=next(r for r in manifest['results'] if r['folder']==clip)
     seen=row.get('seen') or [row['source_spans']]
     # What this clip has shown weighs less than what the neighbours show.
-    avoid=[(a,b,2.5) for spans in seen for a,b in spans]+[(a,b,4) for r in manifest['results'] if r is not row for a,b in r.get('source_spans',[])]
+    avoid=[(a,b,4.5) for spans in seen for a,b in spans]+[(a,b,4) for r in manifest['results'] if r is not row for a,b in r.get('source_spans',[])]
     start,end=max(0,row['window']['start']-20),min(p['duration'],row['window']['end']+20)
     segments=plan_scene(p,source,start,end,avoid)
     spans=[[round(a,3),round(a+n,3)] for a,n in segments]
     if any(len(s)==len(spans) and all(abs(x-y)<1 for m,n in zip(s,spans) for x,y in zip(m,n)) for s in seen):raise ValueError('Других удачных вариантов в этой сцене нет.')
-    used=set()
-    for r in manifest['results']:
-        if r is not row:
-            try:used.add(titles._key(json.loads((out/r['folder']/'YouTube.json').read_text(encoding='utf-8'))['hooks'][0]))
-            except (OSError,ValueError,KeyError,IndexError):pass
+    used=used_hooks(out,manifest,row)
     new=out/(clip+'.new');shutil.rmtree(new,ignore_errors=True)
     try:
         result=make_clip(p,Path(source),new,int(clip[-2:]),lambda:segments,used,trends,write,progress)
@@ -527,7 +664,7 @@ def main():
     p.add_argument('--event',default='');p.add_argument('--part',type=int)
     p.add_argument('--sensitivity',choices=('strict','normal','broad'),default='normal')
     p.add_argument('--edit-style',choices=('continuous','montage'),default='montage')
-    p.add_argument('--skip',choices=tuple(autocut.SKIPS),default='wide')
+    p.add_argument('--skip',choices=tuple(autocut.SKIPS),default='smooth')
     p.add_argument('--takes',type=int,choices=(0,*autocut.TAKES),default=0)
     p.add_argument('--crop',action='store_true');p.add_argument('--mute',action='store_true')
     p.add_argument('--rights-confirmed',action='store_true');p.add_argument('--model',default='small')

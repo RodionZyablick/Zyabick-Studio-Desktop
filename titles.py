@@ -163,7 +163,35 @@ def few(tags):
     return ' '.join([*list(unique.values())[:HASHTAGS - 1], '#shorts'])
 
 
-def describe(profile, cues, quote, number, heroes=()):
+def where(name, info):
+    """«Аниме: Дандадан (Dandadan), 2 сезон, 5 серия», or nothing when there is only a name."""
+    numbers = [f'{info[k]} {word}' for k, word in (('season', 'сезон'), ('episode', 'серия')) if info.get(k)]
+    original = info.get('original', '')
+    if not name or not numbers and not original:
+        return ''
+    return ', '.join([f'Аниме: {name}' + (f' ({original})' if original and _key(original) != _key(name) else ''), *numbers])
+
+
+def numbers(name):
+    """Season and episode from the name of a file: «[Release] Наруто S02E05 (1080p)» -> (2, 5)."""
+    text = re.sub(r'\.(?:mkv|mp4|avi|mov|ts|webm|m4v)$', '', name, flags=re.I).replace('_', ' ')
+    text = re.sub(r'\d{3,4}[pр]\b|\b(?:19|20)\d\d\b|x26[45]|h\.?26[45]|10-?bit|\d+x\d{3,}', ' ', text, flags=re.I)
+    both = re.search(r'\bs(\d{1,2})\s*[. _-]?\s*e(\d{1,4})\b|\b(\d{1,2})x(\d{2,3})\b', text, re.I)
+    if both:
+        return tuple(int(x) for x in both.groups() if x)
+    def find_one(words, short):
+        found = re.search(rf'(?:{words})[a-zа-я]*\s*[№#]?\s*(\d{{1,4}})\b|\b(\d{{1,4}})(?:\s*-?\s*(?:й|я|ый|ая|st|nd|rd|th))?\s*(?:{words}){short}', text, re.I)
+        return int(found[1] or found[2]) if found else None
+    season = find_one(r'сезон|season|\btv-|\bтв-', '') or (int(x[1]) if (x := re.search(r'\bs(\d{1,2})\b', text, re.I)) else None)
+    episode = find_one(r'сери|эпизод|episode|\bep\b|\bэп\b', '')
+    if episode is None:
+        # «Наруто - 05», «Наруто [05]»: a number of its own after the name.
+        x = re.search(r'\s[-–—]\s(\d{1,4})\b|[\[(](\d{1,3})(?:\s*(?:из|of)\s*\d+)?[\])]', text)
+        episode = int(x[1] or x[2]) if x else None
+    return season or None, episode or None
+
+
+def describe(profile, cues, quote, number, heroes=(), info=None):
     """A description of this very scene. The first line is what people see before "more"."""
     _, scenes, questions = MOODS[mood(cues)]
     # Another clip of the same episode gets another wording.
@@ -174,12 +202,16 @@ def describe(profile, cues, quote, number, heroes=()):
         lines.append(f'«{quote[:1].upper()}{quote[1:]}» {profile["emoji"][(number - 1) % len(profile["emoji"])]}')
     lines.append(f'Сцена из «{name}». {pick(scenes)}' if name else pick(scenes))
     lines.append(pick(questions) + ' Пиши в комментариях 👇')
-    lines.append(pick(CALLS))
+    source = where(name, info or {})
+    lines.append((source + '\n' if source else '') + pick(CALLS))
     return '\n\n'.join([*lines, hashtags(profile, cues, heroes)])
 
 
-def compose(work, cues, number=1, event='', part=None, entities='', used=None, trends=None):
-    """Everything YouTube needs for one clip. `used` keeps hooks of one episode different."""
+def compose(work, cues, number=1, event='', part=None, entities='', used=None, trends=None, info=None):
+    """Everything YouTube needs for one clip. `used` keeps hooks of one episode different.
+
+    info: {'season', 'episode', 'original', 'characters'}, any of them may be missing."""
+    info = info or {}
     used = set() if used is None else used
     profile = find(work)
     lines = phrases(cues)
@@ -194,14 +226,21 @@ def compose(work, cues, number=1, event='', part=None, entities='', used=None, t
     tags, size = [], 0
     people = [' '.join(x.split()) for x in entities.split(',') if x.strip()]
     said = _key(' '.join(c.words for c in cues))
+    # A name counts as heard in any case: «Окаруна» is still «Окарун».
+    people += [x for x in info.get('characters', []) if x not in people and any(len(w) > 3 and _key(w)[:max(4, len(w) - 2)] in said for w in x.split())]
     popular = (trends or {}).get('tags', [])
+    name, original = profile['name'], info.get('original', '')
+    exact = [name] if name else []
+    if name:
+        exact += [f'{name} {n} {word}' for n, word in ((info.get('season'), 'сезон'), (info.get('episode'), 'серия')) if n]
+    exact += [original] if original and _key(original) != _key(name) else []
     # First what is heard in this scene, then what people search now, then the usual tags of the title.
     heard = [t for t in [*popular, *profile['tags']] if len(_key(t)) > 3 and _key(t) in said]
-    for tag in [*people, *heard, *popular[:14], *profile['tags']]:
+    for tag in [*people, *heard, *exact, *popular[:14], *profile['tags']]:
         if len(tag) <= 80 and tag.casefold() not in {t.casefold() for t in tags} and size + len(tag) + 3 <= TAG_LIMIT:
             tags.append(tag)
             size += len(tag) + 3
-    return {'title': candidates[0], 'title_candidates': candidates, 'description': describe(profile, cues, lines[0] if lines else event.strip(), number, [*people, *heard]), 'tags': tags,
+    return {'title': candidates[0], 'title_candidates': candidates, 'description': describe(profile, cues, lines[0] if lines else event.strip(), number, [*people, *heard], info), 'tags': tags,
             'hooks': [shout(x) for x in lines[:5]],
             'work': work, 'visibility': 'private', 'review_required': True}
 
