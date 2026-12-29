@@ -16,6 +16,7 @@ import youtube
 
 VIDIQ = 'https://mcp.vidiq.com/mcp'
 SUGGEST = 'https://suggestqueries.google.com/complete/search'
+ANALYTICS = 'https://youtubeanalytics.googleapis.com/v2/reports'
 KEEP = 24 * 3600
 # Searches for whole episodes, trailers and songs: a clip under such a tag would mislead people.
 WRONG = re.compile(r'сери[яиюей]|трейлер|опенинг|эндинг|реакци|смотреть|минут|\bчас|скачать|переозвучк|озвучк|онлайн|полностью|фильм|песн|обзор|'
@@ -196,6 +197,30 @@ def channel(account, most=200):
     return videos
 
 
+def counter(account):
+    """All views of the channel, or None. Two of these a month apart give the exact month."""
+    try:
+        items = youtube._json(youtube.API + '/channels?part=statistics&mine=true', headers={'Authorization': 'Bearer ' + account.token()}).get('items') or []
+        return int(items[0]['statistics']['viewCount']) if items else None
+    except (youtube.YouTubeError, KeyError, TypeError, ValueError):
+        return None
+
+
+def analytics(account, now=None):
+    """(views of the last 30 days, {'usual', 'best', 'worst'} by the share of a clip that people watch).
+    Needs the YouTube Analytics API in the Google project and a sign-in made in 1.7 or later."""
+    now, head = now or datetime.now(timezone.utc), {'Authorization': 'Bearer ' + account.token()}
+    span = {'ids': 'channel==MINE', 'startDate': f'{now - timedelta(days=30):%Y-%m-%d}', 'endDate': f'{now:%Y-%m-%d}'}
+    try:
+        total = youtube._json(ANALYTICS + '?' + urlencode({**span, 'metrics': 'views'}), headers=head)
+        rows = youtube._json(ANALYTICS + '?' + urlencode({**span, 'metrics': 'views,averageViewPercentage,subscribersGained', 'dimensions': 'video', 'sort': '-views', 'maxResults': 200}), headers=head).get('rows') or []
+    except youtube.YouTubeError as e:
+        raise TrendsError('Удержания пока не видно. Включи YouTube Analytics API в том же проекте Google Cloud и подключи канал заново.' if '403' in str(e) or 'не включён' in str(e) or 'не разрешил' in str(e) else str(e)) from None
+    # A handful of views says nothing about how people watch.
+    seen = sorted(({'id': i, 'views': int(v), 'kept': round(float(k)), 'subs': int(n)} for i, v, k, n in rows if v >= 100), key=lambda x: -x['kept'])
+    return int(((total.get('rows') or [[0]])[0] or [0])[0]), {'usual': seen[len(seen) // 2]['kept'], 'best': seen[:5], 'worst': seen[-5:]} if len(seen) >= 10 else None
+
+
 def digest(videos, now=None):
     """What does better than usual on the channel: titles, hours, the way of naming. Only groups of three and more."""
     now = now or datetime.now(timezone.utc)
@@ -205,10 +230,9 @@ def digest(videos, now=None):
     middle = lambda x: sorted(x)[len(x) // 2]
     if len(old) < 5:
         return {'count': len(old), 'usual': 0, 'top': [], 'works': [], 'hours': [], 'notes': []}
-    usual, profiles, works, hours = middle([v['views'] for v in old]), titles.load()['titles'], {}, {}
+    usual, works, hours = middle([v['views'] for v in old]), {}, {}
     for v in old:
-        key = titles._key(v['title'])
-        name = next((p['name'] for p in profiles if titles._matches(p, key)), None)
+        name = titles.work_in(v['title'])
         if name:
             works.setdefault(name, []).append(v['views'])
         hour = when(v).astimezone().hour // 3 * 3

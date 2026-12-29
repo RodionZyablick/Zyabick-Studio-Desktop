@@ -34,6 +34,12 @@ def show(x):
     print('\nПРАВКИ ТЕКСТОВ')
     for r in of('edit')[-15:]:
         print(f"  было:  {r['before'].get('title')}\n  стало: {r['after'].get('title')}")
+    grown = x.get('growth')
+    if grown:
+        print('\nКАНАЛ', grown.get('at'), json.dumps({k: grown['found'].get(k) for k in ('count', 'usual', 'works', 'hours', 'notes')}, ensure_ascii=False))
+        print('  названия', grown.get('lessons'), 'за 30 дней', grown.get('exact'), 'удержание', grown.get('kept'))
+        for v in grown['found'].get('top', []):
+            print(f"  {v['views']:>9} {v['title']}")
     print('\nМОНТАЖИ')
     for r in of('montage')[-10:]:
         print(f"  {r['t'][:16]} {r.get('work')}: роликов {r.get('clips')}, {r.get('seconds')} с, песни {r.get('songs')}, этапы {r.get('stages')}")

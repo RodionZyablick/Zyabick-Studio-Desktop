@@ -5,12 +5,12 @@ from pathlib import Path
 from urllib.parse import urlsplit, parse_qs, unquote
 from datetime import datetime, timedelta
 from importlib.util import find_spec
-import argparse, hmac, json, os, re, secrets, shutil, stat, subprocess, sys, threading, time, webbrowser
+import argparse, hmac, json, math, os, re, secrets, shutil, stat, subprocess, sys, threading, time, webbrowser
 
-import asr, autocut, episode, journal, mind, studio, styles, titles, trends, writer, youtube, batch_upload, schedule_release
+import asr, autocut, episode, growth, journal, mind, studio, styles, titles, trends, writer, youtube, batch_upload, schedule_release
 from upload_private import selected_channel
 
-VERSION = '1.6.0'
+VERSION = '1.7.0'
 HOME = Path(__file__).resolve().parent
 UI = HOME / 'ui'
 ASSETS = {'/':'index.html','/cat.svg':'cat.svg','/app.js':'app.js','/style.css':'style.css'}
@@ -25,7 +25,7 @@ EXT = VIDEO | VOICE | PICTURE | {'.srt','.json'}
 MEDIA = {'Short_Final.mp4':'video/mp4','Short.srt':'application/x-subrip','YouTube.txt':'text/plain; charset=utf-8',
          'YouTube.json':'application/json'}
 GB = 1024**3
-SETTINGS = {'save':True,'auto':False,'mode':'schedule','times':['12:00','16:00','20:00'],'kids':None,'synthetic':None,'font':studio.CAPS,'opening':'line','headline':True,'limit':8,'energy':'soft','banner':True,'probe':True,'review':False}
+SETTINGS = {'save':True,'auto':False,'mode':'schedule','times':['12:00','16:00','20:00'],'kids':None,'synthetic':None,'font':studio.CAPS,'opening':'line','headline':True,'limit':8,'energy':'soft','banner':True,'probe':True,'review':False,'goal':growth.GOAL}
 MAX_SRT_BYTES = 32*1024**2
 
 def adjacent_srt(video):
@@ -88,7 +88,7 @@ class Desk:
         self.trends=trends.Trends(self.root,self.account)
         self.writer=writer.Writer(self.root)
         self.mind=mind.Mind(self.root)
-        self.unfinished=''
+        self.unfinished='';self.briefs={};self.covers=threading.Semaphore(2)
         self.journal=journal.Journal(self.root)
         self.speech=asr.Speech(self.root/'.speech')
         self.settings=dict(SETTINGS)
@@ -96,6 +96,7 @@ class Desk:
         except (OSError,ValueError,AttributeError):pass
         self.journal.add('start',version=VERSION,device=self.device())
         self.recover()
+        self.catch_up()
 
     def device(self):
         import platform
@@ -159,7 +160,7 @@ class Desk:
 
     def inspect(self,name):
         p=self.ep(name)
-        info=read_json(p/'queue.json');marks=self.taste()['marks']
+        info=read_json(p/'queue.json');marks=self.taste()['marks'];used={growth.hook(x['title']) for x in self.published()}
         for r in info['results']:
             try:q=self.clip(name,r['folder'],ready=False)
             except ValueError:continue
@@ -169,6 +170,8 @@ class Desk:
             r['mark']={1:1,-1:-1}.get(marks.get(f'{name}/{r["folder"]}',{}).get('mark'),0)
             r['pending']=(q/'upload-pending.json').exists()
             if 'meta' in r:r['warnings']=titles.warnings(r['meta'])
+            if 'meta' in r and not r.get('upload'):r['tips']=growth.advise(r['meta'],used)
+            r['place']=self.place(p,r,info['results'])
             r['previous']='previous' in r and (p/(r['folder']+'.old')).is_dir()
             r.pop('seen',None)
             r['voiced']=(q/episode.UNVOICED).is_file()
@@ -461,7 +464,14 @@ class Desk:
                         if share>=1.5 or share<=.5:known['views'].append({'mark':.5 if share>1 else -.5,'features':known['clips'][v['id']]})
                 known['learned']=len(known['views'])
                 episode.write_json(self.root/'.taste.json',known)
-            return {'stats':{**found,'learned':len(known['views'])}}
+            have=self.growth();stamp=now.isoformat(timespec='seconds');counts=have.get('counts',[]);total=trends.counter(self.account)
+            if total is not None:counts=[*(x for x in counts if x['at'][:10]!=stamp[:10]),{'at':stamp,'views':total}][-90:]
+            report('Смотрю удержание')
+            exact=kept=None;problem=''
+            try:exact,kept=trends.analytics(self.account)
+            except ValueError as e:problem=str(e)
+            episode.write_json(self.root/'.growth.json',{'at':stamp,'videos':videos,'found':found,'lessons':growth.lessons(videos),'counts':counts,'exact':exact,'kept':kept,'kept_problem':problem,'learned':len(known['views'])})
+            return {'stats':self.growing()}
         return self.new_job('Смотрю статистику канала',run)
 
     # A montage can be stopped until its clips begin to leave the program.
@@ -531,11 +541,12 @@ class Desk:
     def remix(self,b):
         q=self.unsent(b);dest=q.parent;source=self.source_of(dest)
         if source is None:raise ValueError('Исходника этой серии уже нет. Собери её заново.')
+        rows=read_json(dest/'queue.json')['results'];shelf=self.place(dest,next(x for x in rows if x['folder']==q.name),rows)
         def run(report):
             report=self.stoppable(report)
             found=self.look_around(read_json(dest/'queue.json')['title'],report)
             episode.remix(dest,q.name,source,found,self.author(found),lambda m:report('Новый вариант · '+m))
-            self.unstoppable()
+            self.unstoppable();self.put(q,shelf)
             self.remember(dest)
             done={'episode':dest.name,'count':1}
             if self.settings['save']:
@@ -560,7 +571,8 @@ class Desk:
         q=self.unsent(b)
         with self.lock:
             if self.active:raise ValueError('Дождись завершения текущей задачи.')
-            episode.swap(q.parent,q.name)
+            rows=read_json(q.parent/'queue.json')['results'];shelf=self.place(q.parent,next(x for x in rows if x['folder']==q.name),rows)
+            episode.swap(q.parent,q.name);self.put(q,shelf)
     def delete(self,b):
         """Remove a clip or a whole episode from the program. The gallery and YouTube keep their copies."""
         with self.lock:
@@ -596,6 +608,153 @@ class Desk:
     def keep(self,path,title):
         """Copy a finished clip outside the program. On a PC the export folder is already open to the user."""
         return False
+    # What comes out and what waits. Every clip that is not on YouTube is either in the queue or in the archive.
+    def brief(self,dest):
+        """The few facts about an episode that are needed often; project.json itself is large."""
+        path=dest/episode.PROJECT
+        try:stamp=path.stat().st_mtime_ns
+        except OSError:return {}
+        if self.briefs.get(dest.name,(0,))[0]!=stamp:
+            try:data=read_json(path);self.briefs[dest.name]=(stamp,{'part':data.get('part'),'info':data.get('info') or {}})
+            except (OSError,ValueError,AttributeError):return {}
+        return self.briefs[dest.name][1]
+    def place(self,dest,row,rows):
+        try:
+            kept=read_json(dest/row['folder']/'shelf.json')['place']
+            if kept in ('queue','archive'):return kept
+        except (OSError,ValueError,KeyError,TypeError):pass
+        # The strongest clips fill one day; the rest wait. Numbered parts are one story and stay together.
+        return 'queue' if len(rows)<=len(self.settings['times']) or self.brief(dest).get('part') or 0<row.get('rank',0)<=len(self.settings['times']) else 'archive'
+    def put(self,folder,place):episode.write_json(folder/'shelf.json',{'place':place})
+    def item(self,dest,data,row,marks):
+        info=self.brief(dest).get('info') or {};mark=marks.get(f'{dest.name}/{row["folder"]}',{}).get('mark',0)
+        return {'episode':dest.name,'clip':row['folder'],'work':data.get('title') or '','source_id':data.get('source_id'),'season':info.get('season'),'number':info.get('episode'),'spans':row.get('source_spans') or [],
+                'rank':row.get('rank',0),'of':len(data['results']),'part':bool(self.brief(dest).get('part')),'mark':mark if mark in (1,-1) else 0}
+    def published(self):
+        """Everything this program has sent, also after its files are gone."""
+        try:return [x for x in read_json(self.root/'.history.json') if isinstance(x,dict) and x.get('title') is not None]
+        except (OSError,ValueError,TypeError):return []
+    def note_published(self,folder,video,meta):
+        data=read_json(folder.parent/'queue.json');row=next(x for x in data['results'] if x['folder']==folder.name)
+        one={**self.item(folder.parent,data,row,{}),'video_id':video,'title':meta['title'],'at':datetime.now().astimezone().isoformat(timespec='seconds')}
+        with self.lock:episode.write_json(self.root/'.history.json',[*(x for x in self.published() if x.get('video_id')!=video),one][-3000:])
+    def catch_up(self):
+        """Clips sent before 1.7.0 join the history once."""
+        known={x.get('video_id') for x in self.published()}
+        for p in sorted(self.root.glob('Episode_*/Short_*/upload-receipt.json')):
+            try:
+                video=read_json(p)['video_id']
+                if video not in known:self.note_published(p.parent,video,read_json(p.parent/'YouTube.json'))
+            except (OSError,ValueError,KeyError,TypeError,StopIteration):continue
+    def sort_out(self,dest):
+        """A finished montage: the best go to the queue, repeats and the rest to the archive, and every title is chosen by what works on the channel."""
+        data=read_json(dest/'queue.json');rows=data['results'];past=self.published();used={growth.hook(x['title']) for x in past};known=self.growth().get('lessons',{})
+        for folder,meta in self.ready(dest):
+            row=next(x for x in rows if x['folder']==folder.name)
+            if not (folder/'shelf.json').is_file():self.put(folder,'archive' if growth.repeats(self.item(dest,data,row,{}),past) else self.place(dest,row,rows))
+            title=growth.best_title(meta,known,used);used.add(growth.hook(title))
+            if title!=meta['title']:studio.write_texts(folder,{**meta,'title':title})
+    def board(self):
+        """All clips of all episodes for the plan."""
+        marks=self.taste()['marks'];past=self.published();sent={(x['episode'],x['clip']):x for x in past};found=[];views={v['id']:v['views'] for v in self.growth().get('videos',[])}
+        for path in sorted(self.root.glob('Episode_*/queue.json'),reverse=True):
+            dest=path.parent
+            if not EP.fullmatch(dest.name):continue
+            try:data=read_json(path);rows=data['results']
+            except (OSError,ValueError,KeyError):continue
+            if data.get('privacy')!='local_only':continue
+            for row in rows:
+                q=dest/row['folder']
+                try:
+                    if row['state']!='ready_for_review':continue
+                    one=self.item(dest,data,row,marks);one.update(title=read_json(q/'YouTube.json')['title'],bytes=(q/'Short_Final.mp4').stat().st_size,why=row.get('why') or '')
+                    receipt=read_json(q/'upload-receipt.json') if (q/'upload-receipt.json').is_file() else None
+                    if receipt:
+                        one.update(place='out',video_id=receipt['video_id'],views=views.get(receipt['video_id']),at=read_json(q/'publish-receipt.json')['publish_at'] if (q/'publish-receipt.json').is_file() else receipt['created_at'],
+                            check=read_json(q/'check.json') if (q/'check.json').is_file() else None,private=receipt.get('privacy')!='public' and not (q/'publish-receipt.json').is_file())
+                    else:
+                        twin=growth.repeats(one,past)
+                        one.update(place=self.place(dest,row,rows),pending=(q/'upload-pending.json').exists(),repeat=twin['title'] if twin else '')
+                    one['top']=one['mark']==1 or one['mark']==0 and len(rows)>=4 and 0<one['rank']<=math.ceil(len(rows)/4)
+                    found.append(one)
+                except (OSError,ValueError,KeyError,TypeError):continue
+        return found
+    def busy_times(self):
+        taken=self.taken()
+        for p in self.root.glob('Episode_*/Short_*/publish-receipt.json'):
+            try:taken.append(read_json(p)['publish_at'])
+            except (OSError,ValueError,KeyError):continue
+        return taken
+    def week(self,days=7):
+        """[{'day', 'taken', 'free'}] in local time."""
+        now=datetime.now().astimezone();busy=set()
+        for x in self.busy_times():
+            try:busy.add(datetime.fromisoformat(x.replace('Z','+00:00')))
+            except ValueError:continue
+        result=[]
+        for n in range(days):
+            day=now.date()+timedelta(days=n);moments=[datetime.fromisoformat(f'{day}T{t}').astimezone() for t in self.settings['times']]
+            result.append({'day':str(day),'taken':sum(x.astimezone().date()==day for x in busy),'free':sum(m not in busy and m>=now+youtube.LEAD for m in moments)})
+        return result
+    def plan(self):
+        rows=self.board();queue=growth.order([x for x in rows if x['place']=='queue' and not x['pending']])
+        stock=growth.order([x for x in rows if x['place']=='archive'])
+        return {'queue':queue+[x for x in rows if x['place']=='queue' and x['pending']],'archive':stock,'out':sorted((x for x in rows if x['place']=='out'),key=lambda x:x['at'],reverse=True)[:200],'week':self.week(),'daily':len(self.settings['times'])}
+    def picked(self,b):
+        items=b.get('items')
+        if not isinstance(items,list) or not 0<len(items)<=1000 or not all(isinstance(x,dict) for x in items):raise ValueError('Выбери ролики.')
+        return items
+    def shelf(self,b):
+        """Move clips between the queue and the archive."""
+        if b.get('place') not in ('queue','archive'):raise ValueError('Неизвестная полка.')
+        folders=[self.unsent(x) for x in self.picked(b)]
+        for q in folders:self.put(q,b['place'])
+    def fill(self,b):
+        """Take the best of the archive into the free moments of the nearest days. Repeats and blocked anime stay."""
+        days=b.get('days')
+        if type(days)!=int or not 1<=days<=14:raise ValueError('Дней может быть от 1 до 14.')
+        rows=self.board();queue=[x for x in rows if x['place']=='queue'];need=sum(x['free'] for x in self.week(days))-len(queue)
+        if need<=0:raise ValueError('На эти дни роликов уже хватает.')
+        shut=self.shut();known=self.published()+queue;moved=0
+        for x in growth.order([x for x in rows if x['place']=='archive' and x['mark']!=-1 and titles._key(x['work']) not in shut]):
+            if moved==need:break
+            if growth.repeats(x,known):continue
+            self.put(self.root/x['episode']/x['clip'],'queue');known.append(x);moved+=1
+        if not moved:raise ValueError('В архиве нет подходящих роликов: остались повторы, скучные или заблокированные тайтлы.')
+        return {'moved':moved,'need':need}
+    def shut(self):return {k for k,v in self.fates().items() if v['blocked'] and not v['ok']}
+    def release(self,b):
+        """Send the queue: the clips of all episodes, or only the chosen ones."""
+        if not self.account.channel:raise ValueError('Сначала подключи канал YouTube.')
+        rows=[x for x in self.board() if x['place']!='out' and not x['pending']]
+        if b.get('items') is None:rows=[x for x in rows if x['place']=='queue']
+        else:
+            wanted={(x.get('episode'),x.get('clip')) for x in self.picked(b)};rows=[x for x in rows if (x['episode'],x['clip']) in wanted]
+        if not rows:raise ValueError('В очереди нет роликов.')
+        return self.new_job('Готовлю публикацию…',lambda report:{'published':self.send_all(rows,report)})
+    def cover(self,q):
+        """A small picture of a finished clip, made when it is first asked for."""
+        path=q/'cover.jpg';video=q/'Short_Final.mp4'
+        with self.covers:
+            if not path.is_file() or path.stat().st_mtime<video.stat().st_mtime:
+                fresh=q/'cover.new.jpg'
+                autocut.run([autocut.binary('ffmpeg'),'-v','error','-nostdin','-y','-ss','4','-i',str(video),'-an','-frames:v','1','-vf','scale=240:-2','-q:v','5',str(fresh)])
+                fresh.replace(path)
+        return path
+    # What the channel has shown: kept between the starts and put into the report for a developer.
+    def growth(self):
+        try:
+            found=read_json(self.root/'.growth.json');return found if isinstance(found,dict) else {}
+        except (OSError,ValueError):return {}
+    def growing(self):
+        """The last look at the channel with the advice for today."""
+        have=self.growth()
+        if not have.get('found'):return {'goal':self.settings['goal']}
+        shut=self.shut();profiles=[p['name'] for p in titles.load()['titles'] if titles._key(p['name']) in shut]
+        rows=self.board();past=self.published();stock=sum(x['place']=='archive' and x['mark']!=-1 and titles._key(x['work']) not in shut and not growth.repeats(x,past) for x in rows)
+        plan=growth.month(have['videos'],have.get('counts',[]),self.settings['goal'],have.get('exact'),datetime.fromisoformat(have['at']))
+        return {**have['found'],'at':have['at'],'goal':self.settings['goal'],'month':plan,'kept':have.get('kept'),'kept_problem':have.get('kept_problem',''),'learned':have.get('learned',0),
+                'advice':growth.advice(have['found'],plan,have.get('lessons',{}),stock,len(self.settings['times']),profiles)}
     def ready(self,dest,clips=None):
         for row in read_json(dest/'queue.json')['results']:
             folder=dest/row['folder']
@@ -609,11 +768,14 @@ class Desk:
     def after(self,dest,report):
         """Save and publish as the settings say. A finished montage is never lost because of a network error."""
         done={}
+        try:self.sort_out(dest)
+        except (OSError,ValueError,KeyError,TypeError) as e:self.journal.error('Архив и названия',e)
         if self.settings['save']:
             try:done['saved']=sum(self.save_clip(*clip) for clip in self.ready(dest))
             except Exception as e:done['notice']='Не удалось сохранить в галерею: '+public_error(e)
         if self.settings['auto'] and self.account.channel:
-            try:done['published']=self.send(dest,None,report)
+            rows=read_json(dest/'queue.json')['results'];best=[x['folder'] for x in rows if self.place(dest,x,rows)=='queue']
+            try:done['published']=self.send(dest,best,report)
             except Exception as e:done['notice']=public_error(e)
         return done
     def configure(self,b):
@@ -632,6 +794,12 @@ class Desk:
         if 'limit' in b:
             if type(b['limit'])!=int or not 1<=b['limit']<=episode.MOST:raise ValueError(f'Роликов может быть от 1 до {episode.MOST}.')
             new['limit']=b['limit']
+        if 'daily' in b:
+            if type(b['daily'])!=int:raise ValueError('Роликов в день может быть от 1 до 24.')
+            new['times']=growth.spread(b['daily'])
+        if 'goal' in b:
+            if type(b['goal'])!=int or not 1000<=b['goal']<=10**9:raise ValueError('Цель — от 1000 просмотров в месяц.')
+            new['goal']=b['goal']
         if 'times' in b:new['times']=youtube.times(b['times'] if isinstance(b['times'],list) else [])
         if 'font' in b:
             if b['font'] not in self.fonts:raise ValueError('Такого шрифта нет.')
@@ -798,25 +966,25 @@ class Desk:
         if self.active:raise ValueError('Дождись завершения текущей задачи.')
         (self.clip(b.get('episode'),b.get('clip'))/'upload-pending.json').unlink(missing_ok=True)
     def send(self,dest,clips,report):
-        s=self.settings
         if read_json(dest/'queue.json').get('privacy')!='local_only':raise ValueError('Демо не публикуется.')
+        data=read_json(dest/'queue.json');marks=self.taste()['marks']
+        rows=[self.item(dest,data,x,marks) for x in data['results'] if x['state']=='ready_for_review' and (clips is None or x['folder'] in clips)]
+        return self.send_all(rows,report)
+    def send_all(self,rows,report):
+        """Upload in the best order. The first clip of an anime that has not been on YouTube yet goes ahead: if it is blocked, the others of this anime stay."""
+        s=self.settings
         if None in (s['kids'],s['synthetic']):raise ValueError('Ответь на вопросы YouTube о роликах на вкладке «Канал».')
-        batch=[(f,m) for f,m in self.ready(dest,clips) if not (f/'upload-receipt.json').exists() and not (f/'upload-pending.json').exists()]
+        batch=[x for x in growth.order(rows) if not any((self.root/x['episode']/x['clip']/f).exists() for f in ('upload-receipt.json','upload-pending.json'))]
         if not batch:raise ValueError('Нет новых роликов для публикации.')
-        data=read_json(dest/'queue.json');title=data.get('title','')
-        # The strongest scenes come out first, unless the clips are numbered parts.
-        rank={r['folder']:r.get('rank',0) for r in data['results']}
-        try:parts=read_json(dest/episode.PROJECT).get('part')
-        except (OSError,ValueError):parts=None
-        if not parts:batch.sort(key=lambda x:(rank.get(x[0].name,0),x[0].name))
-        fate=self.fates().get(titles._key(title),{})
-        first=s['probe'] and s['mode']=='schedule' and len(batch)>1 and not fate.get('ok')
-        taken=self.taken()
-        for p in self.root.glob('Episode_*/Short_*/publish-receipt.json'):
-            try:taken.append(read_json(p)['publish_at'])
-            except (OSError,ValueError,KeyError):continue
-        plan=youtube.slots(len(batch),s['times'],taken) if s['mode']=='schedule' else [None]*len(batch)
-        for n,((folder,meta),when) in enumerate(zip(batch,plan),1):
+        key=lambda x:titles._key(x['work']);fates=self.fates();used={growth.hook(x['title']) for x in self.published()};shut,done,left={},0,0
+        plan=youtube.slots(len(batch),s['times'],self.busy_times()) if s['mode']=='schedule' else [None]*len(batch)
+        tested={key(x) for x in batch if fates.get(key(x),{}).get('ok')}
+        for n,x in enumerate(batch,1):
+            if key(x) in shut:left+=1;continue
+            folder=self.root/x['episode']/x['clip'];meta=read_json(folder/'YouTube.json');when=plan.pop(0)
+            if growth.hook(meta['title']) in used:
+                title=growth.best_title(meta,self.growth().get('lessons',{}),used)
+                if title!=meta['title']:meta['title']=title;studio.write_texts(folder,meta)
             pending=folder/'upload-pending.json'
             state={'channel_id':self.account.channel['id'],'created_at':datetime.now().astimezone().isoformat(timespec='seconds')}
             tell=lambda percent,n=n:report(f'Загружаю на YouTube {n} из {len(batch)} · {percent}%')
@@ -825,16 +993,21 @@ class Desk:
             try:
                 video,privacy=self.account.upload(folder/'Short_Final.mp4',meta,'private' if s['mode']=='private' else 'public',when,s['kids'],s['synthetic'],tell)
             except youtube.Unknown:raise
-            except BaseException:
+            except BaseException as e:
                 pending.unlink(missing_ok=True)
+                if done and isinstance(e,ValueError):raise ValueError(f'{e} Отправлено {done} из {len(batch)}, остальные ждут в очереди.') from None
                 raise
             episode.write_json(folder/'upload-receipt.json',{**state,'video_id':video,'privacy':privacy})
-            self.learn(video,data,folder.name)
             if when:episode.write_json(folder/'publish-receipt.json',{'video_id':video,'publish_at':when})
-            pending.unlink()
-            if n==1 and first and not self.passes(folder,title,report):
-                raise ValueError(f'YouTube заблокировал первый ролик по «{title}», остальные {len(batch)-1} не отправлены. Он снят с расписания.')
-        return len(batch)
+            pending.unlink();done+=1;used.add(growth.hook(meta['title']))
+            try:self.note_published(folder,video,meta);self.learn(video,read_json(folder.parent/'queue.json'),folder.name)
+            except (OSError,ValueError,KeyError,StopIteration) as e:self.journal.error('История публикаций',e)
+            more=sum(key(y)==key(x) for y in batch[n:])
+            if s['probe'] and s['mode']=='schedule' and more and key(x) not in tested and not self.passes(folder,x['work'],report):
+                shut[key(x)]=x['work'];plan.insert(0,when)
+            tested.add(key(x))
+        if shut:raise ValueError('YouTube заблокировал первый ролик по '+', '.join(f'«{w}»' for w in shut.values())+f', остальные {left} не отправлены. Он снят с расписания.'+(f' По другим тайтлам отправлено: {done-len(shut)}.' if done>len(shut) else ''))
+        return done
     pause=staticmethod(time.sleep)
     def learn(self,video,data,clip):
         """Keep what the clip is like: its views will say if people like such scenes."""
@@ -1030,6 +1203,10 @@ class Handler(BaseHTTPRequestHandler):
                 path=UI/ASSETS[u.path]
                 return self.send_file(path,{'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.svg':'image/svg+xml'}[path.suffix])
             self.check(query)
+            if u.path=='/api/plan':return self.send_json(d.plan())
+            if u.path=='/api/growth':return self.send_json(d.growing())
+            match=re.fullmatch(r'/cover/([^/]+)/([^/]+)',u.path)
+            if match:return self.send_file(d.cover(d.clip(match[1],match[2])),'image/jpeg')
             if u.path=='/api/digest':return self.send_json({**journal.digest(d.journal.read()),'reasons_all':journal.REASONS,'version':VERSION})
             if u.path=='/report':
                 path=next(iter(sorted((d.root/'.report').glob('ShiroCut-report-*.txt'))),None)
@@ -1071,7 +1248,7 @@ class Handler(BaseHTTPRequestHandler):
             methods={'/api/process':d.process,'/api/demo':d.demo,'/api/reveal':d.reveal,'/api/edit':d.edit,'/api/connect':d.connect,
                      '/api/upload':d.upload,'/api/schedule':d.schedule,'/api/settings':d.configure,
                      '/api/youtube':d.yt_connect,'/api/youtube/forget':d.yt_disconnect,'/api/publish':d.publish,'/api/retry':d.retry,'/api/speech':d.learn_speech,
-                     '/api/vidiq':d.vidiq,'/api/claude':d.claude,'/api/trends':d.explore,'/api/rewrite':d.rewrite,'/api/stop':d.stop,'/api/remix':d.remix,'/api/banner':d.set_banner,'/api/render':d.render,'/api/mark':d.mark,'/api/stats':d.stats,'/api/gemini':d.gemini,'/api/note':d.note,'/api/complain':d.complain,'/api/report':d.report,'/api/swap':d.swap,'/api/voice':d.voice,'/api/delete':d.delete,'/api/forget-source':d.forget_source,'/api/check':d.check_now}
+                     '/api/vidiq':d.vidiq,'/api/claude':d.claude,'/api/trends':d.explore,'/api/rewrite':d.rewrite,'/api/stop':d.stop,'/api/remix':d.remix,'/api/banner':d.set_banner,'/api/render':d.render,'/api/mark':d.mark,'/api/stats':d.stats,'/api/gemini':d.gemini,'/api/note':d.note,'/api/shelf':d.shelf,'/api/fill':d.fill,'/api/release':d.release,'/api/complain':d.complain,'/api/report':d.report,'/api/swap':d.swap,'/api/voice':d.voice,'/api/delete':d.delete,'/api/forget-source':d.forget_source,'/api/check':d.check_now}
             if u.path not in methods:raise FileNotFoundError('Действие не найдено.')
             try:done=methods[u.path](b)
             except Exception as e:

@@ -23,7 +23,7 @@ function node(tag,text,cls){const n=document.createElement(tag);if(text!=null)n.
 function view(name){
  document.querySelectorAll("[data-screen]").forEach(el=>el.hidden=el.dataset.screen!==name);
  document.querySelectorAll("[data-view]").forEach(el=>el.setAttribute("aria-pressed",String(el.dataset.view===(name==="trends"?"channel":name))));
- scrollTo(0,0);if(name==="more")numbers();
+ scrollTo(0,0);if(name==="more")numbers();if(name==="plan")showPlan().catch(e=>status(e.message,true));if(name==="channel")growth().catch(e=>status(e.message,true));
 }
 document.querySelectorAll("[data-view]").forEach(el=>el.onclick=()=>view(el.dataset.view));
 $("#to-create").onclick=()=>view("create");
@@ -210,22 +210,23 @@ async function showQueue(){
  if(planned.length&&queueData.choosing)choice(root,planned);
  else if(planned.length&&!app.active){const b=btn("Продолжить монтаж, осталось "+planned.length,"go");b.onclick=wrap(goOn);root.append(b);}
  if(queueData.songs?.length)root.append(node("p","Не брал опенинг и эндинг: "+queueData.songs.map(([a,b])=>clock(a)+"–"+clock(b)).join(", ")+". Ошибся? Впиши верное время в «Тонкой настройке».","fine"));
- const live=queueData.privacy==="local_only",ready=queueData.results.filter(r=>r.state==="ready_for_review"&&r.meta),fresh=ready.filter(r=>!r.upload&&!r.pending);
+ const live=queueData.privacy==="local_only",ready=queueData.results.filter(r=>r.state==="ready_for_review"&&r.meta),unsent=ready.filter(r=>!r.upload&&!r.pending),fresh=unsent.filter(r=>r.place==="queue"),kept=unsent.length-fresh.length;
  $("#empty").hidden=queueData.results.length>0;space();
  $("#bulk").hidden=!ready.length;
  const all=$("#publish-all");all.hidden=!live||!fresh.length;all.textContent="Опубликовать "+clips(fresh.length);publish(fresh.map(r=>r.folder),all);
- $("#bulk-note").textContent=!live?"Это демо, на канал оно не отправляется.":fresh.length?"Выйдут "+plan()+".":"Все ролики этой серии уже на YouTube.";
+ $("#bulk-note").textContent=!live?"Это демо, на канал оно не отправляется.":(fresh.length?"Выйдут "+plan()+".":kept?"":"Все ролики этой серии уже на YouTube.")+(kept?` В архиве ${clips(kept)}, выпустить их можно на вкладке «План».`:"");
  const unsavedClips=ready.filter(r=>!r.saved);$("#reveal").hidden=!!android&&!unsavedClips.length;$("#reveal").textContent=android?"Сохранить в галерею":"Открыть папку";
  const kinds={all:["Все",()=>true],fresh:["Не выложены",r=>!r.upload],strong:["Сильные",strong],liked:["🔥",r=>r.mark===1],trouble:["С проблемой",r=>r.reason||r.check&&r.check.state!=="ok"||r.warnings?.length||r.complaint]},cards=[];
  for(const r of queueData.results.filter(r=>r.state!=="planned")){
-  const card=node("article",null,queueData.look==="zyablick"?"clip square":"clip");root.append(card);
+  const card=node("article",null,queueData.look==="zyablick"?"clip square":"clip");card.dataset.clip=r.folder;root.append(card);
   if(!r.meta||r.reason){card.append(node("h3",r.folder.replace("Short_0","Ролик ").replace("Short_","Ролик ")),node("p",r.reason||(r.state==="rendering"?"Собирается":"Не готов"),r.reason?"warning":"state"));const x=btn("Убрать");x.onclick=wrap(async()=>{unsaved();await api("/api/delete",{episode:selected,clip:r.folder});await refresh();await showQueue();});const line=node("div",null,"row");line.append(x);card.append(line);continue;}
   const video=node("video");video.controls=true;video.preload="metadata";video.playsInline=true;video.dataset.src=media("Short_Final.mp4",r.folder)+"#t=0.1";near.observe(video);
-  const h=node("h3",r.meta.title),state=node("p",r.pending?"Загрузка прервалась в конце. Проверь ролик в Studio.":r.schedule?"Выйдет "+when(r.schedule.publish_at):r.upload?(r.upload.privacy==="public"?"Опубликован":"На канале, приватно"):r.saved?"В галерее":"Готов",r.upload?"state good":r.pending?"warning":"state");
+  const h=node("h3",r.meta.title),state=node("p",r.pending?"Загрузка прервалась в конце. Проверь ролик в Studio.":r.schedule?"Выйдет "+when(r.schedule.publish_at):r.upload?(r.upload.privacy==="public"?"Опубликован":"На канале, приватно"):(r.place==="archive"?"В архиве":"В очереди")+(r.saved?", есть в галерее":""),r.upload?"state good":r.pending?"warning":"state");
   card.append(video,h,state);
   if(r.check){if(r.check.state!=="ok")card.append(node("p",r.check.text,"warning"));else if(r.schedule)state.textContent+=`. Блокировок нет, проверено ${when(r.check.at)}`;}
   for(const w of r.warnings||[])card.append(node("p",w,"warning"));
   if(r.why)card.append(node("p",r.why,"state"));
+  for(const t of r.tips||[])card.append(node("p","Совет: "+t,"state"));
   if(strong(r))state.textContent+=" · сильный момент";
   const sent=!!(r.upload||r.pending);
   if(live&&r.features){
@@ -235,7 +236,8 @@ async function showQueue(){
    bar.append(...marks.map(x=>x[1]),wrong);card.append(bar,panel);
   }
   const row=node("div",null,"row");card.append(row);
-  if(live&&!sent){const p=btn("Опубликовать","go");publish([r.folder],p);row.append(p);}
+  if(live&&!sent){const p=btn("Опубликовать","go");publish([r.folder],p);row.append(p);
+   const to=r.place==="queue"?"archive":"queue",m=btn(to==="archive"?"В архив":"В очередь");m.onclick=wrap(async()=>{unsaved();await api("/api/shelf",{items:[{episode:selected,clip:r.folder}],place:to});await showQueue();status(to==="archive"?"Убрал в архив. Он на вкладке «План».":"Добавил в очередь.");});row.append(m);}
   if(r.pending){const again=btn("В Studio его нет, повторить");again.onclick=wrap(async()=>{await api("/api/retry",{episode:selected,clip:r.folder});await showQueue();});row.append(again);}
   if(android){
    if(!r.saved){const s=btn("В галерею");s.onclick=wrap(async()=>{await onPhone("saveClip",selected,r.folder);await showQueue();status("Сохранено в Movies/ShiroCut.");});row.append(s);}
@@ -413,7 +415,7 @@ function settings(){
  $("#publishing").hidden=!app.youtube;auto.hidden=!android&&!app.youtube;$("#demo").hidden=!!android;
  const s=app.settings;$("#auto-row").hidden=!app.youtube;$("#auto-now").checked=s.auto;$("#auto-note").textContent=plan().replace(/^./,c=>c.toUpperCase());
  $("#linked").hidden=!app.youtube;$("#manage-note").hidden=!app.youtube||app.manage;$("#connect").hidden=!!app.youtube;$("#channel-name").textContent=app.youtube?.title||"";
- $("#save-row").hidden=!android;field$("save").checked=s.save;field$("auto").checked=s.auto;
+ $("#save-row").hidden=!android;field$("save").checked=s.save;field$("auto").checked=s.auto;field$("probe").checked=s.probe;
  auto.querySelector(`[value=${s.mode}]`).checked=true;$("#times-row").hidden=s.mode!=="schedule";
  if(document.activeElement!==field$("times"))field$("times").value=s.times.join(", ");
  for(const k of ["kids","synthetic"])field$(k).value=s[k]===null?"":s[k]?"yes":"no";
@@ -448,17 +450,78 @@ $("#gemini").onsubmit=wrap(async()=>{
 function background(){$("#background").hidden=!android?.backgroundAllowed||android.backgroundAllowed();}
 $("#background-go").onclick=()=>android.allowBackground();
 document.addEventListener("visibilitychange",()=>{if(!document.hidden)background();});
-$("#stats-go").onclick=wrap(async()=>{
- const s=(await waitJob((await api("/api/stats",{})).job)).stats,root=$("#stats");view("channel");root.replaceChildren();
+$("#stats-go").onclick=wrap(async()=>{await waitJob((await api("/api/stats",{})).job);view("channel");status("Канал разобран. Названия и моменты теперь подбираю с учётом этих цифр.");});
+$("#goal").onchange=wrap(async()=>{await api("/api/settings",{goal:Number($("#goal").value.replace(/\D/g,""))});await refresh();await growth();});
+const big=n=>Math.round(n).toLocaleString("ru");
+async function growth(){
+ if(!app.youtube)return;
+ const s=await api("/api/growth"),root=$("#stats");root.replaceChildren();$("#goal").value=big(s.goal);$("#stats-go").textContent=s.month?"Обновить":"Разобрать канал";
+ if(!s.month){root.append(node("p","Посмотрю последние 200 роликов: какие тайтлы, названия и часы набирают больше, сколько роликов нужно до цели.","fine"));return;}
+ const m=s.month,line=(name,note)=>{const n=node("p",name);n.append(node("small",note));root.append(n);},bar=node("div",null,"goal"),fill=node("span");
+ fill.style.width=Math.min(100,m.views/m.goal*100)+"%";bar.append(fill);
+ const head=node("p",null,"month");head.append(node("b",short(m.views)),node("small",` из ${short(m.goal)} за 30 дней, ${Math.floor(m.views/m.goal*100)}%`));root.append(head,bar);
+ root.append(node("p",`Считаю ${m.source}. Вышло ${clips(m.clips)}`+(m.each?`, в среднем ${short(m.each)} на ролик.`:"."),"fine"));
+ if(s.advice?.length){root.append(node("h2","Что делать"));for(const x of s.advice){const n=node("div",null,"advice");n.append(node("b",x.text),node("small",x.why));
+  if(x.daily&&x.daily!==app.settings.times.length){const b=btn("Поставить "+x.daily+" в день");b.onclick=wrap(async()=>{await api("/api/settings",{daily:x.daily});await refresh();status("Готово. Проверь время ниже.");});n.append(b);}
+  if(x.view){const b=btn("Открыть архив");b.onclick=()=>{shelf="archive";view("plan");};n.append(b);}root.append(n);}}
  if(!s.usual){root.append(node("p","Пока мало роликов старше двух дней, чтобы сравнивать.","fine"));return;}
- const line=(name,note)=>{const n=node("p",name);n.append(node("small"," "+note));root.append(n);};
+ const more=node("details");more.append(node("summary","Все цифры"));const put=root.append.bind(root);root.append=(...x)=>more.append(...x);
  root.append(node("p",`Обычно ролик набирает ${short(s.usual)} просмотров. Сравнил ${clips(s.count)}.`));
  if(s.works.length){root.append(node("h2","По тайтлам"));s.works.forEach(x=>line(x.name,`${short(x.views)} обычно, ${clips(x.count)}`));}
- if(s.hours.length){root.append(node("h2","Лучшее время выхода"));s.hours.forEach(x=>line(x.name+" ч",`${short(x.views)} обычно, ${clips(x.count)}`));}
- if(s.notes.length){root.append(node("h2","Названия"));s.notes.forEach(x=>root.append(node("p",x+".")));}
+ if(s.hours.length){root.append(node("h2","Время выхода"));s.hours.forEach(x=>line(x.name+" ч",`${short(x.views)} обычно, ${clips(x.count)}`));}
+ if(s.kept){root.append(node("h2","Удержание"),node("p",`Обычно досматривают ${s.kept.usual}%, лучшие ролики — ${s.kept.best[0].kept}%.`));}
+ else if(s.kept_problem)root.append(node("h2","Удержание"),node("p",s.kept_problem,"fine"));
  root.append(node("h2","Самые популярные"));s.top.slice(0,5).forEach(v=>{const a=link("https://www.youtube.com/shorts/"+encodeURIComponent(v.id),v.title);a.className="rival";a.append(node("small",short(v.views)+" просмотров"));root.append(a);});
- root.append(node("p",s.learned?`Учёл просмотры при выборе моментов: ${clips(s.learned)}.`:"Моменты начну подбирать по просмотрам, когда наберут их ролики, отправленные из версии 1.4 и новее.","fine"));
-});
+ root.append(node("p",s.learned?`Учёл просмотры при выборе моментов: ${clips(s.learned)}.`:"Моменты начну подбирать по просмотрам, когда наберут их ролики, отправленные из программы.","fine"));
+ root.append=put;root.append(more);
+}
+
+// The plan: what comes out and what waits, over all episodes.
+let shelf="queue",board=null;
+const ref=x=>({episode:x.episode,clip:x.clip});
+async function showPlan(){
+ board=await api("/api/plan");const works=[...new Set([...board.queue,...board.archive,...board.out].map(x=>x.work).filter(Boolean))].sort(),pick=$("#plan-work"),was=pick.value;
+ pick.replaceChildren(new Option("Все аниме",""));works.forEach(w=>pick.add(new Option(w,w)));pick.value=works.includes(was)?was:"";pick.hidden=works.length<2;pick.onchange=drawPlan;
+ const week=$("#week");week.replaceChildren();
+ for(const d of board.week){const day=new Date(d.day+"T12:00"),x=node("div",null,d.taken&&!d.free?"day full":d.taken?"day part":"day");x.append(node("small",day.toLocaleDateString("ru",{weekday:"short"})),node("b",String(day.getDate())),node("small",`${d.taken}/${Math.max(board.daily,d.taken)}`));x.title=`Занято ${d.taken}, свободно ${d.free}`;week.append(x);}
+ const per=$("#per-day");per.replaceChildren();
+ for(const n of [3,5,10,15]){const b=btn(String(n),"");b.setAttribute("aria-pressed",String(n===board.daily));b.onclick=wrap(async()=>{await api("/api/settings",{daily:n});await refresh();await showPlan();status("Время выхода: "+app.settings.times.join(", ")+". Поменять можно на вкладке «Канал».");});per.append(b);}
+ drawPlan();
+}
+function drawPlan(){
+ const work=$("#plan-work").value,mine=k=>board[k].filter(x=>!work||x.work===work),names={queue:"Выйдут",archive:"Архив",out:"На YouTube"},tabs=$("#shelves"),root=$("#plan-list"),acts=$("#plan-actions");
+ tabs.replaceChildren();for(const [k,name] of Object.entries(names)){const b=node("button",`${name} ${mine(k).length}`);b.type="button";b.setAttribute("role","tab");b.setAttribute("aria-selected",String(k===shelf));b.onclick=()=>{shelf=k;drawPlan();};tabs.append(b);}
+ root.replaceChildren();acts.replaceChildren();const rows=mine(shelf),free=n=>board.week.slice(0,n).reduce((a,x)=>a+x.free,0);
+ const move=(list,place,text)=>wrap(async()=>{await api("/api/shelf",{items:list.map(ref),place});await showPlan();status(text);});
+ if(shelf==="queue"){
+  const send=rows.filter(x=>!x.pending);
+  if(send.length){
+   const go=btn((app.settings.mode==="schedule"?"Поставить в расписание ":"Опубликовать ")+clips(send.length),"go");
+   go.onclick=()=>{if(busy||needChannel())return;if(app.settings.mode==="now"&&!confirm(`Опубликовать для всех прямо сейчас: ${clips(send.length)}?`))return;wrap(async()=>{unsaved();const r=await waitJob((await api("/api/release",{items:send.map(ref)})).job);view("plan");status(`Отправлено на YouTube: ${r.published}.`);})();};
+   acts.append(go);
+  }
+  const need=free(7)-board.queue.length;
+  if(board.archive.length&&need>0){const line=node("div",null,"row");for(const [n,name] of [[1,"на сегодня"],[3,"на 3 дня"],[7,"на неделю"]]){if(free(n)-board.queue.length<=0)continue;const b=btn("Добрать "+name);b.onclick=wrap(async()=>{const r=(await api("/api/fill",{days:n})).job;await showPlan();status(r.moved<r.need?`Добрал ${r.moved} из ${r.need}: больше подходящих в архиве нет.`:`Добрал из архива: ${clips(r.moved)}. Проверь и отправляй.`);});line.append(b);}acts.append(line);}
+  if(!rows.length)root.append(node("p",board.archive.length?"Очередь пуста. Добери лучшие ролики из архива.":"Пока пусто. Лучшие ролики после монтажа появятся здесь, остальные лягут в архив.","fine"));
+ }else if(shelf==="archive"){
+  if(rows.length)acts.append(node("p","Здесь ролики, которые ждут своего дня. Повторы вышедших помечены и сами в очередь не попадут.","fine"));
+  else root.append(node("p","Архив пуст.","fine"));
+ }else if(!rows.length)root.append(node("p","Отсюда ещё ничего не отправляли.","fine"));
+ rows.forEach((x,n)=>{
+  const line=node("div",null,"slot"),img=node("img"),open=node("button",null,"open"),text=node("span"),info=[x.work];
+  img.loading="lazy";img.alt="";img.src=`/cover/${encodeURIComponent(x.episode)}/${encodeURIComponent(x.clip)}?key=${encodeURIComponent(key)}`;
+  const name=node("b",x.title.replace(/\s*#\S+/g,""));if(x.top)name.prepend(node("i",x.mark===1?"🔥 ":"★ "));
+  if(shelf==="out"){info.push(x.private?"приватно":(new Date(x.at)>new Date()?"выйдет ":"")+when(x.at));if(x.views!=null)info.push(short(x.views)+" просм.");}
+  text.append(name,node("small",info.filter(Boolean).join(" · ")));
+  if(x.repeat)text.append(node("small","Повтор: этот момент уже вышел","bad"));
+  if(x.pending)text.append(node("small","Загрузка прервалась. Проверь ролик в Studio","bad"));
+  if(x.check&&x.check.state!=="ok")text.append(node("small",x.check.text,"bad"));
+  open.type="button";open.append(img,text);open.onclick=wrap(async()=>{unsaved();selected=x.episode;shownKind="all";await refresh();view("library");await showQueue();document.querySelector(`[data-clip="${x.clip}"]`)?.scrollIntoView();});
+  line.append(open);
+  if(shelf!=="out"&&!x.pending){const to=shelf==="queue"?"archive":"queue",b=btn(to==="archive"?"В архив":"Выпустить");b.onclick=move([x],to,to==="archive"?"Убрал в архив.":"Добавил в очередь.");line.append(b);}
+  root.append(line);
+ });
+}
 $("#vidiq").onsubmit=wrap(async()=>{
  const key=app.vidiq?"":$("#vidiq-key").value.trim();if(!app.vidiq&&!key)throw Error("Вставь ключ vidIQ.");
  $("#vidiq-go").textContent="Проверяю";

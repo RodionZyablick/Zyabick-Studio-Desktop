@@ -71,6 +71,14 @@
 <div id="trend-result"></div>
 </section>
 
+<section data-screen="plan" hidden>
+<div class="head"><h1>План</h1><select id="plan-work" aria-label="Аниме" hidden></select></div>
+<div class="week" id="week"></div>
+<div class="amount per-day"><span>Роликов в день</span><div class="numbers-row" id="per-day"></div></div>
+<div class="choice shelves" id="shelves" role="tablist" aria-label="Полки"></div>
+<div id="plan-actions" class="bulk"></div>
+<div id="plan-list"></div>
+</section>
 <section data-screen="channel" hidden>
 <div class="head"><h1>Канал</h1></div>
 <div class="card" id="linked" hidden><p class="fine">Подключён</p><b class="channel-name" id="channel-name"></b><p class="warning" id="manage-note" hidden>Чтобы программа сама снимала заблокированные ролики с расписания, отключи канал и подключи его заново.</p><button type="button" id="check-now" class="quiet" data-lock>Проверить ролики на блокировку</button><button type="button" id="forget" class="quiet" data-lock>Отключить</button></div>
@@ -79,7 +87,7 @@
 <p>Нужен один раз. Google выдаёт личный ключ, он остаётся на этом устройстве.</p>
 <ol>
 <li>Создай проект в <a href="https://console.cloud.google.com/projectcreate" target="_blank" rel="noopener noreferrer">Google Cloud</a>.</li>
-<li>Включи <a href="https://console.cloud.google.com/apis/library/youtube.googleapis.com" target="_blank" rel="noopener noreferrer">YouTube Data API v3</a>.</li>
+<li>Включи <a href="https://console.cloud.google.com/apis/library/youtube.googleapis.com" target="_blank" rel="noopener noreferrer">YouTube Data API v3</a> и <a href="https://console.cloud.google.com/apis/library/youtubeanalytics.googleapis.com" target="_blank" rel="noopener noreferrer">YouTube Analytics API</a>.</li>
 <li>В <a href="https://console.cloud.google.com/auth/overview" target="_blank" rel="noopener noreferrer">Google Auth Platform</a> выбери External и нажми Publish app. Иначе вход придётся повторять каждую неделю.</li>
 <li>В разделе <a href="https://console.cloud.google.com/auth/clients" target="_blank" rel="noopener noreferrer">Clients</a> создай клиент типа Desktop app и скачай JSON.</li>
 </ol>
@@ -87,11 +95,17 @@
 <button class="go" data-lock>Войти через Google</button>
 <p class="fine">Google предупредит, что приложение не проверено. Это твой собственный проект: открой Advanced и продолжи.</p>
 </form>
+<div class="card" id="stats-box" hidden>
+<h2>Рост канала</h2>
+<div id="stats"></div>
+<button type="button" id="stats-go" class="go" data-lock>Разобрать канал</button>
+<label class="field">Цель: просмотров в месяц<input id="goal" type="text" inputmode="numeric" maxlength="13"></label>
+</div>
 <div class="card" id="auto">
 <h2>Публикация</h2>
 <label class="switch" id="save-row"><span>Сохранять ролики в галерею<small>Сразу после монтажа, папка Movies/ShiroCut</small></span><input type="checkbox" name="save"></label>
 <div id="publishing">
-<label class="switch"><span>Публиковать после монтажа<small>Без проверки перед отправкой</small></span><input type="checkbox" name="auto"></label>
+<label class="switch"><span>Публиковать после монтажа<small>Лучшие уйдут сами, остальные лягут в архив</small></span><input type="checkbox" name="auto"></label>
 <div class="choice" role="radiogroup" aria-label="Как публиковать"><label><input type="radio" name="mode" value="schedule"><span>По расписанию</span></label><label><input type="radio" name="mode" value="now"><span>Сразу</span></label><label><input type="radio" name="mode" value="private"><span>Приватно</span></label></div>
 <label class="field" id="times-row">Время выхода<input name="times" inputmode="text" placeholder="12:00, 16:00, 20:00"></label>
 <p class="fine" id="mode-note"></p>
@@ -101,7 +115,6 @@
 <label class="field">Есть реалистичный контент, созданный ИИ?<select name="synthetic"><option value="">Выбери</option><option value="no">Нет</option><option value="yes">Да</option></select></label>
 </div>
 </div>
-<details class="extra" id="stats-box" hidden><summary>Статистика канала</summary><div class="card"><p>Посмотрю, что на канале набирает больше обычного, и учту это при выборе моментов.</p><button type="button" id="stats-go" class="go" data-lock>Посмотреть</button><div id="stats"></div></div></details>
 <button type="button" class="quiet to-trends" data-view="trends">Посмотреть тренды</button>
 </section>
 
@@ -147,6 +160,7 @@
 <nav aria-label="Разделы">
 <button data-view="create" aria-pressed="true"><svg viewBox="0 0 24 24"><path d="M4 5h16v14H4zM10 9l5 3-5 3z"/></svg>Монтаж</button>
 <button data-view="library" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z"/></svg>Ролики</button>
+<button data-view="plan" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M4 6h16v14H4zM4 10h16M8 3v4M16 3v4M8 15l2.5 2.5L16 13"/></svg>План</button>
 <button data-view="channel" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M12 19V6M6 11l6-6 6 6M5 20h14"/></svg>Канал</button>
 <button data-view="more" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10M16 4.5v5M8 14.5v5"/></svg>Ещё</button>
 </nav>

@@ -17,7 +17,8 @@ REVOKE = 'https://oauth2.googleapis.com/revoke'
 API = 'https://www.googleapis.com/youtube/v3'
 UPLOAD = 'https://www.googleapis.com/upload/youtube/v3/videos'
 SCOPES = 'https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.readonly ' \
-         'https://www.googleapis.com/auth/youtube.force-ssl'  # the last one only to take a blocked clip off the schedule
+         'https://www.googleapis.com/auth/youtube.force-ssl ' \
+         'https://www.googleapis.com/auth/yt-analytics.readonly'  # force-ssl only takes a blocked clip off the schedule; analytics shows how clips are watched
 CHUNK = 4 * 1024 * 1024      # a multiple of 256 KiB, as the resumable protocol requires
 LEAD = timedelta(minutes=30)  # time for YouTube to process the video and check copyright
 REASONS = {

@@ -66,6 +66,14 @@ def find(work):
     return {**base, 'name': name, 'title_tags': own + base['title_tags'], 'tags': [name, *base['tags']]}
 
 
+def work_in(title):
+    """The anime a published title is about: a known name, or the first hashtag that is not about anime at large."""
+    key = _key(title)
+    known = next((p['name'] for p in load()['titles'] if _matches(p, key)), '')
+    common = re.compile(r'(аниме|anime|shorts?|шортс|моменты?|нарезк\w*|эдит|edit|рек|рекомендации|viral|zyablick|топ|top|манга|manga)$', re.I)
+    return known or next(('#' + t for t in re.findall(r'#(\w+)', title) if not common.match(t)), '')
+
+
 def strength(text):
     """How well a line stops a viewer: a question, a shout, a direct address, few words."""
     words = text.split()

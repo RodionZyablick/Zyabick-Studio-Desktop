@@ -117,6 +117,10 @@ def report(journal, root, about, note=''):
         parts.append(f'=== {name}\n' + json.dumps(value, ensure_ascii=False, separators=(',', ':')))
     add('about', clean(about)); add('note', clean(note)); add('digest', sums)
     add('taste', clean({k: v for k, v in (_json(root / '.taste.json') or {}).items() if k != 'clips'}))
+    grown = _json(root / '.growth.json')
+    if grown:
+        # What the channel itself shows: the base for any advice about its growth.
+        add('growth', grown)
     for folder in sorted((p.parent for p in root.glob('Episode_*/queue.json')), reverse=True)[:EPISODES]:
         queue = _json(folder / 'queue.json') or {}
         add(f'{folder.name}/queue', queue)
