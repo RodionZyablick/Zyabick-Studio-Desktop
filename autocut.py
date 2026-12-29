@@ -467,7 +467,97 @@ def lead(source, start):
     return min(start, 12.0 if Path(source).suffix.lower() == '.ts' else .5)
 
 
-def render(source, folder, segments, vid, audio, width, height, fps, crop, name, tell=lambda percent: None):
+# Short pushes towards the picture: how far, and the least seconds between two of them.
+ENERGY = {'off': (0, 0), 'soft': (.06, 4.0), 'strong': (.11, 2.5)}
+PUSH = .45
+
+
+def punches(segments, lines, energy):
+    """[(second, size)]: at the start, at every join and on the strongest lines. lines: [(start, strength)]."""
+    size, apart = ENERGY[energy]
+    if not size:
+        return []
+    joins, t = [], 0
+    for _, length in segments:
+        joins.append(round(t, 3))
+        t += length
+    chosen = list(joins)
+    for power, start in sorted(((s, a) for a, s in lines if s >= 2), key=lambda x: (-x[0], x[1])):
+        if all(abs(start - x) >= apart for x in chosen) and start < t - 1:
+            chosen.append(round(start, 3))
+    return [(x, size) for x in sorted(chosen)]
+
+
+def pushed(moments, width, height, fps):
+    """The picture jumps closer and glides back. Captions are drawn later and stay still."""
+    zoom = '+'.join(f'{size}*between(on,{round(at * fps)},{round((at + PUSH) * fps)})*(1-(on-{round(at * fps)})/{round(PUSH * fps)})' for at, size in moments)
+    return f"zoompan=z='1+{zoom}':d=1:x='(iw-iw/zoom)/2':y='(ih-ih/zoom)/2':s={width}x{height}:fps={fps}"
+
+
+BANNER_SECONDS = 5.0
+
+
+def banner_size(picture, width, height, low):
+    info = json.loads(run([binary('ffprobe'), '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height', '-of', 'json', str(picture)]))['streams'][0]
+    scale = min(width * .6 / info['width'], height * (.115 if low else .16) / info['height'])
+    return max(2, round(info['width'] * scale / 2) * 2), max(2, round(info['height'] * scale / 2) * 2)
+
+
+def banner_place(source, segments, vid, crop, width, height, picture, lines, karaoke):
+    """(picture, w, h, second, x, y): five seconds in the middle of the clip, over the emptiest part of the picture,
+    not over a join, the headline, the captions or, when possible, a strong line."""
+    total = sum(n for _, n in segments)
+    side = 40
+    rows = []   # One small grey picture per second of the clip.
+    joins, t = [], 0
+    for start, length in segments:
+        if t:
+            joins.append(t)
+        early = lead(source, start)
+        raw = run([binary('ffmpeg'), '-v', 'error', '-nostdin', '-ss', f'{start - early:.3f}', '-t', f'{early + length:.3f}', '-i', str(source), '-map', f'0:{vid}', '-an',
+                   '-vf', f'{framing(width // 4 * 2, height // 4 * 2, crop)},trim=start={early:.3f},setpts=PTS-STARTPTS,fps=1,scale={side}:{side}:flags=area,format=gray', '-f', 'rawvideo', '-'])
+        rows += [(t + n, raw[n * side * side:(n + 1) * side * side]) for n in range(len(raw) // (side * side))]
+        t += length
+    w, h = banner_size(picture, width, height, False)
+    gap = round(width * .035)
+    places = [(w, h, x, gap) for x in dict.fromkeys(((width - w) // 2, gap, width - w - gap))]
+    if karaoke:   # Below the captions there is a free strip.
+        lw, lh = banner_size(picture, width, height, True)
+        places.append((lw, lh, (width - lw) // 2, height - lh - round(height * .012)))
+
+    def busy(frame, x, y, w, h):
+        left, right = x * side // width, min(side - 1, -(-(x + w) * side // width))
+        top, bottom = y * side // height, min(side - 1, -(-(y + h) * side // height))
+        cells = [abs(frame[j * side + i] - frame[j * side + i + 1]) + abs(frame[j * side + i] - frame[j * side + side + i])
+                 for j in range(top, bottom) for i in range(left, right)]
+        return sum(cells) / max(1, len(cells))
+
+    best = None
+    for n in range(math.ceil(max(4, total * .3) * 2), int(max(4, min(total * .8, total - 2) - BANNER_SECONDS) * 2) + 1):
+        at = n / 2
+        cost = 6 * any(at - .3 < x < at + BANNER_SECONDS + .3 for x in joins) + 2 * max((s for a, b, s in lines if a < at + 2 and b > at), default=0)
+        frames = [f for s, f in rows if at - .5 <= s <= at + BANNER_SECONDS]
+        for pw, ph, x, y in places:
+            value = cost + sum(busy(f, x, y, pw, ph) for f in frames) / max(1, len(frames))
+            if best is None or value < best[0]:
+                best = value, (str(Path(picture).resolve()), pw, ph, at, x, y)
+    return best[1]
+
+
+def banner_input(place):
+    return ['-loop', '1', '-framerate', '30', '-t', f'{BANNER_SECONDS}', '-i', place[0]] if place else []
+
+
+def banner_graph(video, number, place, ass):
+    """Captions over [video], and over them the banner from input `number`, as [v]."""
+    if not place:
+        return f'[{video}]{ass}[v]'
+    _, w, h, at, x, y = place
+    return (f'[{number}:v]scale={w}:{h},format=yuva420p,fade=t=in:d=0.3:alpha=1,fade=t=out:st={BANNER_SECONDS - .3}:d=0.3:alpha=1,setpts=PTS+{at}/TB[banner];'
+            f"[{video}]{ass}[text];[text][banner]overlay={x}:{y}:eof_action=pass:enable='between(t,{at},{at + BANNER_SECONDS})',format=yuv420p[v]")
+
+
+def render(source, folder, segments, vid, audio, width, height, fps, crop, name, tell=lambda percent: None, moments=(), banner=None):
     """Cut, join and burn Short.ass in one pass: faster than three encodes, and nothing is lost between them."""
     inputs, chains = [], []
     for n, (start, length) in enumerate(segments):
@@ -480,7 +570,9 @@ def render(source, folder, segments, vid, audio, width, height, fps, crop, name,
         chains.append(f'{sound}aformat=sample_fmts=fltp:channel_layouts=stereo,apad,atrim=end_sample={round(length * 48000)},asetpts=PTS-STARTPTS{fade}[a{n}]')
     fonts = ':fontsdir=fonts' if (Path(folder) / 'fonts').is_dir() else ''
     chains.append(''.join(f'[v{n}][a{n}]' for n in range(len(segments))) + f'concat=n={len(segments)}:v=1:a=1[joined][a]')
-    chains.append(f'[joined]ass=Short.ass{fonts}[v]')
+    zoom = pushed(moments, width, height, fps) + ',' if moments else ''
+    inputs += banner_input(banner)
+    chains.append(banner_graph('joined', len(segments), banner, f'{zoom}ass=Short.ass{fonts}'))
     total, shown = sum(n for _, n in segments), [-2]
 
     def progress(line):

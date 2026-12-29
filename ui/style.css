@@ -101,3 +101,4 @@ nav button[aria-pressed=true]{color:var(--hit)}
 .deep{margin:4px 0 0;border-bottom:0}#publishing{display:grid;gap:14px}#auto-row{margin-bottom:12px}
 .extras{margin:26px 0 4px}.extra{margin:0;border-top:0}.extra summary small{margin-left:auto;margin-right:14px;font-size:14px;font-weight:400;color:var(--dim)}.to-trends{width:100%;margin-top:18px}
 #stop{width:100%;margin-top:10px}.space{display:grid;gap:10px;margin:8px 0 20px;padding-top:18px;border-top:1px solid var(--line)}.bad{color:var(--bad)}
+.banner{display:grid;gap:8px}.banner>span{font-size:16px}.banner small{display:block;font-size:13px;color:var(--dim)}.banner img{max-width:100%;max-height:90px;justify-self:start;border-radius:8px}.banner .row{margin-top:0}

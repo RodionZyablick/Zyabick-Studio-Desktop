@@ -105,7 +105,7 @@ class DeskTests(unittest.TestCase):
     def test_job_cleanup_and_queue(self):
         src=self.import_('test.mp4',b'video')
         sub=self.import_('test.srt',b'srt')
-        def fake(src,dest,work,*args,progress,edit_style,look,event,part,speech,font,trends,opening,top,write,takes,skip,shown):
+        def fake(src,dest,work,*args,progress,edit_style,look,event,part,speech,font,trends,opening,top,write,takes,skip,shown,energy,banner):
             self.assertEqual((look,event,part),('classic','',None))
             dest.mkdir()
             (dest/'queue.json').write_text(json.dumps({'privacy':'local_only','source':'internal','results':[]}))
@@ -229,6 +229,20 @@ class MediaEndToEnd(unittest.TestCase):
         with patch.object(self.d.trends,'research',return_value=None):
             code,_,b=self.req('/api/process',body);self.assertEqual(code,200,b)
             return json.loads(b)['job']
+    @unittest.skipUnless(os.getenv('ZYABICK_TEST_FIXTURE'),'Set ZYABICK_TEST_FIXTURE to a local fixture folder')
+    def test_banner_shows_once_and_only_for_a_while(self):
+        ff=autocut.binary('ffmpeg');picture=self.root/'b.jpg'
+        autocut.run([ff,'-v','error','-f','lavfi','-i','color=c=red:s=1600x400','-frames:v','1',str(picture)])
+        self.assertEqual(self.wait(json.loads(self.req('/api/banner',{'file':self.import_('b.jpg',picture.read_bytes())})[2])['job'])['state'],'done');self.assertTrue(self.d.state()['banner']);self.assertEqual(self.req('/banner.png')[2][:4],b'\x89PNG');self.assertEqual(self.req('/banner.png',key=False)[0],403)
+        source=Path(__file__).resolve().parent/'demo/source.mp4';out=self.root/'banner'
+        episode.process(source,out,'Демо',srt=source.with_suffix('.srt'),maximum=1,width=360,look='zyablick',energy='soft',banner=self.d.banner,progress=lambda _:None)
+        row=json.loads((out/'queue.json').read_text(encoding='utf-8'))['results'][0];self.assertEqual(row['state'],'ready_for_review',row)
+        def red(t):
+            raw=autocut.run([ff,'-v','error','-ss',str(t),'-i',str(out/'Short_01/Short_Final.mp4'),'-frames:v','1','-vf','scale=120:120','-pix_fmt','rgb24','-f','rawvideo','-'])
+            return sum(raw[i]>200 and raw[i+1]<50 and raw[i+2]<50 for i in range(0,len(raw),3))
+        at=row['banner']['at'];self.assertGreaterEqual(at,4)
+        self.assertGreater(red(at+2.5),red(at-1)+300);self.assertLess(abs(red(at+6)-red(at-1)),300)
+        self.d.set_banner({});self.assertFalse(self.d.state()['banner'])
     @unittest.skipUnless(os.getenv('ZYABICK_TEST_FIXTURE'),'Set ZYABICK_TEST_FIXTURE to a local fixture folder')
     def test_again_with_other_moments(self):
         taken=[]

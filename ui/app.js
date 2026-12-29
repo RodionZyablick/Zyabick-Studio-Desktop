@@ -98,6 +98,8 @@ function media(name,clip){return `/media/${encodeURIComponent(selected)}/${encod
 function link(url,text){const a=node("a",text);a.href=url;a.target="_blank";a.rel="noopener noreferrer";return a;}
 function field(text,input){const n=node("label",text,"field");n.append(input);return n;}
 function btn(text,cls="quiet"){const b=node("button",text,cls);b.type="button";b.dataset.lock="";b.disabled=busy;return b;}
+// Fifty clips on one page: a video is opened only when it comes close to the screen.
+const near=new IntersectionObserver(list=>list.forEach(x=>{if(x.isIntersecting){x.target.src=x.target.dataset.src;near.unobserve(x.target);}}),{rootMargin:"800px"});
 const studio=id=>"https://studio.youtube.com/video/"+encodeURIComponent(id)+"/edit";
 
 // The user's own commentary: the clip plays silently while the microphone records.
@@ -161,11 +163,12 @@ async function showQueue(){
  for(const r of queueData.results){
   const card=node("article",null,queueData.look==="zyablick"?"clip square":"clip");root.append(card);
   if(!r.meta||r.reason){card.append(node("h3",r.folder.replace("Short_0","Ролик ").replace("Short_","Ролик ")),node("p",r.reason||(r.state==="rendering"?"Собирается":"Не готов"),r.reason?"warning":"state"));const x=btn("Убрать");x.onclick=wrap(async()=>{unsaved();await api("/api/delete",{episode:selected,clip:r.folder});await refresh();await showQueue();});const line=node("div",null,"row");line.append(x);card.append(line);continue;}
-  const video=node("video");video.controls=true;video.preload="metadata";video.playsInline=true;video.src=media("Short_Final.mp4",r.folder)+"#t=0.1";
+  const video=node("video");video.controls=true;video.preload="metadata";video.playsInline=true;video.dataset.src=media("Short_Final.mp4",r.folder)+"#t=0.1";near.observe(video);
   const h=node("h3",r.meta.title),state=node("p",r.pending?"Загрузка прервалась в конце. Проверь ролик в Studio.":r.schedule?"Выйдет "+when(r.schedule.publish_at):r.upload?(r.upload.privacy==="public"?"Опубликован":"На канале, приватно"):r.saved?"В галерее":"Готов",r.upload?"state good":r.pending?"warning":"state");
   card.append(video,h,state);if(r.source_spans)card.append(node("p",pieces(r.source_spans),"state"));
   if(r.check){if(r.check.state!=="ok")card.append(node("p",r.check.text,"warning"));else if(r.schedule)state.textContent+=`. Блокировок нет, проверено ${when(r.check.at)}`;}
   for(const w of r.warnings||[])card.append(node("p",w,"warning"));
+  if(r.rank&&r.rank<=Math.ceil(queueData.results.length/4)&&queueData.results.length>4)state.textContent+=" · сильный момент";
   const row=node("div",null,"row");card.append(row);
   if(live&&!r.upload&&!r.pending){const p=btn("Опубликовать","go");publish([r.folder],p);row.append(p);}
   if(r.pending){const again=btn("В Studio его нет, повторить");again.onclick=wrap(async()=>{await api("/api/retry",{episode:selected,clip:r.folder});await showQueue();});row.append(again);}
@@ -257,7 +260,7 @@ stage.ondragover=e=>e.preventDefault();
 stage.ondrop=e=>{e.preventDefault();if(busy)return;const f=[...e.dataTransfer.files],v=f.find(x=>!/\.srt$/i.test(x.name)),s=f.find(x=>/\.srt$/i.test(x.name));if(v)picked(v,false);if(s){const d=new DataTransfer();d.items.add(s);srtInput.files=d.files;source();}};
 function shape(){
  const square=$("#look").value==="zyablick",whole=$("#edit-style").value==="continuous",seconds=make.elements.seconds;
- $("#crop-row").hidden=square;$("#takes-row").hidden=$("#skip-row").hidden=whole;$("#seconds-row").hidden=!whole;seconds.disabled=!whole;
+ $("#crop-row").hidden=square;$("#energy-row").hidden=!square;$("#takes-row").hidden=$("#skip-row").hidden=whole;$("#seconds-row").hidden=!whole;seconds.disabled=!whole;
  $("#stage-top").textContent=(square?"1:1 · 60 к/с · ":"9:16 · 30 к/с · ")+(whole?seconds.value+" с":"фрагменты, 32 с");
 }
 $("#look").onchange=e=>{make.elements.seconds.value=e.target.value==="zyablick"?32:44;shape();};
@@ -287,13 +290,21 @@ const fontNames={"ZyablickCaps.ttf":"Как на канале"};
 async function useFont(name){
  try{const f=new FontFace("Pick",`url("/font/${encodeURIComponent(name)}")`);await f.load();document.fonts.forEach(x=>{if(x.family.replace(/"/g,"")==="Pick")document.fonts.delete(x);});document.fonts.add(f);document.documentElement.style.setProperty("--captions","Pick");}catch{}
 }
-$("#opening").onchange=e=>save({opening:e.target.value});$("#headline").onchange=e=>save({headline:e.target.checked});
+$("#opening").onchange=e=>save({opening:e.target.value});$("#headline").onchange=e=>save({headline:e.target.checked});$("#energy").onchange=e=>save({energy:e.target.value});$("#banner-on").onchange=e=>save({banner:e.target.checked});
+make.elements.limit.onchange=e=>{if(e.target.reportValidity()&&e.target.value)save({limit:+e.target.value});};
+$("#banner-pick").onclick=()=>{$("#banner-file").value="";$("#banner-file").click();};
+$("#banner-file").onchange=wrap(async()=>{const f=$("#banner-file").files[0];if(!f)return;await waitJob((await api("/api/banner",{file:await send(f)})).job);status("Баннер будет в следующих роликах.");});
+$("#banner-drop").onclick=wrap(async()=>{await api("/api/banner",{});await refresh();});
 async function save(change){try{await api("/api/settings",change);Object.assign(app.settings,change);}catch(x){status(x.message,true);settings();}}
 $("#font").onchange=async e=>{try{await api("/api/settings",{font:e.target.value});await useFont(e.target.value);app.settings.font=e.target.value;scrollTo({top:0,behavior:"smooth"});}catch(x){status(x.message,true);}};
 function settings(){
  const list=$("#font");
  if(!list.options.length){Object.entries(app.fonts).forEach(([k,v])=>list.add(new Option(fontNames[k]||v,k)));useFont(app.settings.font);}
  list.value=app.settings.font;$("#opening").value=app.settings.opening;$("#headline").checked=app.settings.headline;
+ $("#energy").value=app.settings.energy;if(document.activeElement!==make.elements.limit)make.elements.limit.value=app.settings.limit;
+ const picture=$("#banner-view");picture.hidden=$("#banner-drop").hidden=$("#banner-row").hidden=!app.banner;$("#banner-on").checked=app.settings.banner;$("#banner-pick").textContent=app.banner?"Заменить":"Выбрать картинку";
+ if(app.banner&&picture.dataset.at!==String(app.banner)){picture.dataset.at=app.banner;picture.src=`/banner.png?key=${encodeURIComponent(key)}&at=${app.banner}`;}
+ $("#banner-note").textContent=app.banner?"Появится один раз на 5 секунд, где меньше всего мешает. За чужую рекламу отметь в Studio «Платное продвижение».":"Например, ссылка на твой Telegram. Место и момент программа найдёт сама.";
  $("#claude-note").textContent=app.writer?"Подключены. Claude Haiku 5.5 пишет заголовки, описание и теги под каждую сцену.":"Claude придумает заголовки, описание и теги под каждую сцену. Без ключа тексты собираются по шаблонам.";
  $("#claude-steps").hidden=$("#claude-field").hidden=app.writer;$("#claude-go").textContent=app.writer?"Отключить":"Подключить";$("#claude-go").className=app.writer?"quiet":"go";
  $("#vidiq-note").textContent=app.vidiq?"Подключён. Один поиск по тайтлу стоит до 15 кредитов и хранится сутки.":"Добавит к тегам частоту поиска и конкуренцию, а к трендам — самые быстрые Shorts.";

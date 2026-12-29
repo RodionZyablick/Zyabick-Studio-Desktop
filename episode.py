@@ -23,14 +23,17 @@ def quantile(x,q):
     a=sorted(x)
     return a[int((len(a)-1)*q)] if a else 0.
 
-def find_scenes(duration,moves,cues,target=44,maximum=8,sensitivity='normal',width=60.,tight=None,shown=()):
+MOST=50
+
+def find_scenes(duration,moves,cues,target=44,maximum=8,sensitivity='normal',width=60.,tight=None,shown=(),every=False):
     """The best `maximum` windows that do not overlap; fewer only if the video has no more room.
 
     'strict' keeps just the scenes that stand out. tight: how narrow a window may get so that all of them fit.
-    shown: [(start,end)] of earlier clips of this video; fresh places win over them."""
+    shown: [(start,end)] of earlier clips of this video; fresh places win over them.
+    every: all the windows of this width instead, for harvest()."""
     n=len(moves)
     width=min(width,math.floor(duration*30)/30)
-    if width < target or not 1<=maximum<=20:
+    if width < target or not 1<=maximum<=MOST:
         return []
     fps=autocut.FPS
     motion=[max(0.,min(32.,float(m))) for m in moves]
@@ -75,6 +78,7 @@ def find_scenes(duration,moves,cues,target=44,maximum=8,sensitivity='normal',wid
             # Reward dialogue and sustained action; isolated flashes barely move the window mean.
             yield Window(start,end,.62*m+.38*hits+min(.70,speech)*10-12*min(1.,seen/32),m,speech)
 
+    if every:return list(windows(width))
     if strict:return standouts(list(windows(width)),maximum)
     # Room to choose from inside every scene, but not so much that the scenes take the whole video.
     tight=min(width,max(target,tight or target))
@@ -141,9 +145,10 @@ def hook_for(cues,scene_no,used):
         return title
     return f'Момент {scene_no:02d}'
 
-def burn(folder,width):
+def burn(folder,width,place=None):
     ff=autocut.binary('ffmpeg')
-    autocut.run([ff,'-v','error','-nostdin','-i','Short_Draft.mp4','-vf','ass=Short.ass'+(':fontsdir=fonts' if (folder/'fonts').is_dir() else ''),'-c:v','libx264',
+    ass='ass=Short.ass'+(':fontsdir=fonts' if (folder/'fonts').is_dir() else '')
+    autocut.run([ff,'-v','error','-nostdin','-i','Short_Draft.mp4',*autocut.banner_input(place),'-filter_complex',autocut.banner_graph('0:v',1,place,ass),'-map','[v]','-map','0:a','-c:v','libx264',
                 '-preset','fast','-crf','19','-threads','4','-c:a','copy','-movflags','+faststart','Short_Pending.mp4'],folder)
 
 def media_check(folder,target,width,filename='Short_Final.mp4',height=None):
@@ -187,17 +192,19 @@ def captions(folder,cues,style,accent,font='',top=''):
 
 def process(source,out,work,entities='',srt=None,lang='',maximum=8,target=None,
             sensitivity='normal',crop=False,mute=False,model='small',width=1080,progress=print,demo=False,edit_style='montage',
-            look='classic',event='',part=None,speech=None,font='',trends=None,opening='line',top=True,write=None,takes=0,skip='wide',shown=()):
+            look='classic',event='',part=None,speech=None,font='',trends=None,opening='line',top=True,write=None,takes=0,skip='wide',shown=(),energy='off',banner=None):
     """takes: number of takes in a montage, 0 decides by the scene. skip: how much is left out between them. A montage ignores target.
-    shown: [(start,end)] of this video in earlier montages, to be avoided."""
+    shown: [(start,end)] of this video in earlier montages, to be avoided.
+    energy: a key of autocut.ENERGY. banner: a prepared PNG, shown once in every clip where it covers least."""
     source,out=Path(source).resolve(),Path(out).resolve()
     if not source.is_file() or not studio.clean(work):
         raise ValueError('Нужны локальный файл и название произведения.')
     style=styles.get(look)
     target=target or style.seconds
     height=width*style.height//style.width
-    if not styles.MIN_SECONDS<=target<=styles.MAX_SECONDS or not 1<=maximum<=20:
-        raise ValueError(f'Длительность {styles.MIN_SECONDS}–{styles.MAX_SECONDS} с, максимум от 1 до 20 роликов.')
+    if not styles.MIN_SECONDS<=target<=styles.MAX_SECONDS or not 1<=maximum<=MOST:
+        raise ValueError(f'Длительность {styles.MIN_SECONDS}–{styles.MAX_SECONDS} с, максимум от 1 до {MOST} роликов.')
+    if energy not in autocut.ENERGY:raise ValueError('Неизвестная динамика.')
     if edit_style not in ('continuous','montage'):
         raise ValueError('Неизвестный режим монтажа.')
     montage=edit_style=='montage'
@@ -229,7 +236,8 @@ def process(source,out,work,entities='',srt=None,lang='',maximum=8,target=None,
     manifest={'source':source.name,'title':work,'privacy':'demo_only' if demo else 'local_only','results':[],'source_seconds':duration,'edit_style':edit_style,'look':look,'wanted':maximum}
     avoid=[(a,b,4) for a,b in shown]
     p={'work':work,'entities':entities,'event':event,'part':part,'look':look,'width':width,'crop':crop,'mute':mute,'font':font,'opening':opening,'top':top,
-       'takes':takes,'skip':skip,'target':target,'montage':montage,'duration':duration,'vid':vid,'audio':audio}
+       'energy':energy,'banner':BANNER if banner else '','takes':takes,'skip':skip,'target':target,'montage':montage,'duration':duration,'vid':vid,'audio':audio}
+    if banner:shutil.copyfile(banner,out/BANNER)
     if montage and not demo:
         # Everything remix() needs to make another version without listening to the whole video again.
         write_json(out/PROJECT,{**p,'motion':[round(x,2) for x in motion],'cues':[[c.start,c.end,c.words,c.marks] for c in cues]})
@@ -237,12 +245,21 @@ def process(source,out,work,entities='',srt=None,lang='',maximum=8,target=None,
     used=set()
     def save():write_json(out/'queue.json',manifest)
     save()
+    plans=[None]*len(windows)
+    if montage and sensitivity!='strict' and len(windows)<maximum:
+        # Separate scenes have run out: neighbours share a scene, but not the takes.
+        progress('Ищу ещё моменты…')
+        options=find_scenes(duration,motion,cues,autocut.SHORTEST,maximum,sensitivity,ROOM[skip][3],shown=shown,every=True)
+        p['changes']=autocut.shots(autocut.binary('ffmpeg'),source,vid,0,duration)
+        more=harvest(p,source,options,maximum,avoid,lambda n:progress(f'Ищу моменты: {n} из {maximum}'))
+        if len(more)>len(windows):windows,plans=[w for w,_ in more],[s for _,s in more]
+    strongest=sorted(range(len(windows)),key=lambda n:-windows[n].score)
     for i,w in enumerate(windows,1):
         folder=out/f'Short_{i:02d}'
-        row={'folder':folder.name,'window':asdict(w),'state':'rendering'}
+        row={'folder':folder.name,'window':asdict(w),'rank':strongest.index(i-1)+1,'state':'rendering'}
         manifest['results'].append(row);save()
         progress(f'Сцена {i} из {len(windows)}')
-        try:row.update(make_clip(p,source,folder,i,lambda:plan_scene(p,source,w.start,w.end,avoid),used,trends,write,lambda m:progress(f'Сцена {i} из {len(windows)} · {m}')))
+        try:row.update(make_clip(p,source,folder,i,lambda:plans[i-1] or plan_scene(p,source,w.start,w.end,avoid),used,trends,write,lambda m:progress(f'Сцена {i} из {len(windows)} · {m}')))
         except autocut.Cancelled:
             # Finished clips stay, the unfinished one goes.
             manifest['results'].pop();save()
@@ -254,6 +271,50 @@ def process(source,out,work,entities='',srt=None,lang='',maximum=8,target=None,
     return ready
 
 PROJECT='project.json'
+BANNER='banner.png'
+# How many seconds of a clip its neighbours may have shown: first none, then a little if the clips do not add up.
+REPEATS=(1.,4.,8.,12.)
+
+def dull(motion,cues,duration):
+    """Stretches with neither a word nor a movement, such as the song of the opening."""
+    talk=sorted((c.start,c.end) for c in cues);found=[];begin=None;k=0
+    for i in range(min(len(motion),int(duration*autocut.FPS))+1):
+        t=i/autocut.FPS
+        while k<len(talk) and talk[k][1]<=t:k+=1
+        if i<len(motion) and motion[i]<=.01 and not (k<len(talk) and talk[k][0]<t+1/autocut.FPS):
+            begin=t if begin is None else begin
+        else:
+            if begin is not None and t-begin>=6:found.append((begin,t))
+            begin=None
+    return found
+
+def shared(spans,taken):
+    return sum(max(0.,min(b,y)-max(a,x)) for a,b in spans for x,y in taken)
+
+def harvest(p,source,options,maximum,avoid=(),tell=lambda n:None):
+    """Up to `maximum` clips from the whole video as [(window, segments)] in its order.
+    Windows may overlap, the takes of different clips (almost) do not."""
+    options=[w for i,w in enumerate(sorted(options,key=lambda w:w.start)) if i%5==0]
+    empty=dull(p['motion'],p['cues'],p['duration']);taken=[];found=[];least={}
+    for limit in REPEATS:
+        # What a window could not avoid repeating before, it will not avoid now: more is taken since.
+        live=[w for w in options if least.get(w.start,0)<=limit]
+        while live and len(found)<maximum:
+            autocut.check()
+            left=lambda w:w.end-w.start-shared([(w.start,w.end)],empty+taken)
+            live=[w for w in live if left(w)>=autocut.TOTAL-4-limit]
+            if not live:break
+            w=max(live,key=lambda w:w.score-12*(1-left(w)/(w.end-w.start)))
+            for skip in dict.fromkeys((p['skip'],'close')):
+                try:segments=plan_scene({**p,'skip':skip},source,w.start,w.end,[*avoid,*((a,b,9) for a,b in empty+taken)])
+                except ValueError:continue
+                spans=[(a,a+n) for a,n in segments];again=shared(spans,empty+taken)
+                least[w.start]=min(again,least.get(w.start,again)) if skip!=p['skip'] else again
+                if again<=limit and sum(n for _,n in segments)>=26:break
+            else:
+                live.remove(w);continue
+            taken+=spans;found.append((w,segments));tell(len(found))
+    return sorted(found,key=lambda x:x[1][-1][0])
 # Seconds of a scene to choose takes from, by the number of takes.
 ROOM={'close':{0:75.,2:50.,3:70.,4:90.},'wide':{0:105.,2:65.,3:95.,4:125.}}
 # The least that still leaves a choice, when many clips are wanted from one video.
@@ -262,7 +323,7 @@ TIGHT={'close':{0:45.,2:38.,3:45.,4:50.},'wide':{0:55.,2:42.,3:55.,4:65.}}
 def plan_scene(p,source,start,end,avoid=()):
     cues=p['cues'];karaoke=styles.get(p['look']).karaoke
     if p['montage']:
-        changes=autocut.shots(autocut.binary('ffmpeg'),source,p['vid'],start,end-start)
+        changes=p['changes'] if 'changes' in p else autocut.shots(autocut.binary('ffmpeg'),source,p['vid'],start,end-start)
         segments=autocut.montage_plan(p['duration'],start,end,p['motion'],[(c.start,c.end,c.words) for c in cues],changes,p['takes'],titles.strength,avoid,p.get('skip','close'))
     else:segments=autocut.continuous_plan(p['duration'],p['target'],start,end,p['motion'],[(c.start,c.end) for c in cues if c.start<end and c.end>start],
         [(c.start,titles.strength(c.words)) for c in cues if start<=c.start<end] if karaoke else ())
@@ -300,9 +361,15 @@ def make_clip(p,source,folder,number,plan,used,trends,write,progress):
         else:
             meta=studio.metadata(folder,work,event or hook_for(timed,number,used),p['entities'],timed)
         captions(folder,timed,style,titles.find(work)['accent'],p['font'],headline)
+        punches=autocut.punches(segments,[(c.start,titles.strength(c.words)) for c in timed],p.get('energy','off')) if style.karaoke else ()
+        place=None
+        if p.get('banner'):
+            stage='поставить баннер';picture=folder.parent/p['banner']
+            place=autocut.banner_place(source,segments,p['vid'],crop,width,height,picture,[(c.start,c.end,titles.strength(c.words)) for c in timed],style.karaoke)
+            row['banner']={'at':round(place[3],2),'seconds':autocut.BANNER_SECONDS}
         stage='сохранить MP4 с субтитрами'
-        if style.karaoke:autocut.render(source,folder,segments,p['vid'],None if p['mute'] else p['audio'],width,height,style.fps,crop,'Short_Pending.mp4',lambda n:progress(f'{n}%'))
-        else:burn(folder,width)
+        if style.karaoke:autocut.render(source,folder,segments,p['vid'],None if p['mute'] else p['audio'],width,height,style.fps,crop,'Short_Pending.mp4',lambda n:progress(f'{n}%'),punches,place)
+        else:burn(folder,width,place)
         stage='проверить финальный MP4'
         seconds=media_check(folder,length,width,'Short_Pending.mp4',height)
         (folder/'Short_Pending.mp4').replace(folder/'Short_Final.mp4')
@@ -351,7 +418,7 @@ def drop_voice(folder):
     if not base.is_file():raise ValueError('У этого ролика нет твоей озвучки.')
     base.replace(Path(folder)/'Short_Final.mp4')
 
-SWAPPED=('source_spans','title','seconds')
+SWAPPED=('source_spans','title','seconds','banner')
 
 def remix(out,clip,source,trends=None,write=None,progress=print):
     """Another version of a finished clip from the same scene. The present one stays beside it as "<clip>.old"."""
@@ -377,7 +444,7 @@ def remix(out,clip,source,trends=None,write=None,progress=print):
         shutil.rmtree(out/(clip+'.old'),ignore_errors=True)
         (out/clip).replace(out/(clip+'.old'));new.replace(out/clip)
     finally:shutil.rmtree(new,ignore_errors=True)
-    row.update({**result,'previous':{k:row[k] for k in SWAPPED},'seen':[*seen,spans]})
+    row.update({**result,'previous':{k:row[k] for k in SWAPPED if k in row},'seen':[*seen,spans]})
     write_json(out/'queue.json',manifest)
 
 def swap(out,clip):
@@ -386,7 +453,7 @@ def swap(out,clip):
     row=next(r for r in manifest['results'] if r['folder']==clip);old=out/(clip+'.old')
     if 'previous' not in row or not old.is_dir():raise ValueError('Прежнего варианта нет.')
     (out/clip).replace(out/(clip+'.new'));old.replace(out/clip);(out/(clip+'.new')).replace(old)
-    row.update({**row['previous'],'previous':{k:row[k] for k in SWAPPED}})
+    row.update({**row['previous'],'previous':{k:row[k] for k in SWAPPED if k in row}})
     write_json(out/'queue.json',manifest)
 
 def open_folder(p):

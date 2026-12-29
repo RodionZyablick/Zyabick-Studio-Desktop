@@ -24,9 +24,12 @@
 <details><summary>Настройки монтажа</summary><div class="grid">
 <label class="field wide">Первые секунды<select id="opening"><option value="line">Сразу с сильной реплики</option><option value="teaser">Сначала лучший момент, потом сцена</option></select></label>
 <label class="switch wide"><span>Крупный заголовок в начале<small>Цепляет и без звука, исчезает через 3 секунды</small></span><input id="headline" type="checkbox"></label>
-<label class="field">Сколько роликов<input name="limit" type="number" inputmode="numeric" min="1" max="20" value="8"></label>
+<label class="field">Сколько роликов<input name="limit" type="number" inputmode="numeric" min="1" max="50" value="8"></label>
 <label class="field" id="takes-row">Фрагментов в ролике<select name="takes" id="takes"><option value="0">Сам решит</option><option value="2">2</option><option value="3">3</option><option value="4">4</option></select></label>
+<label class="field wide" id="energy-row">Динамика<select id="energy"><option value="off">Без эффектов</option><option value="soft">Мягкие наезды на стыках и репликах</option><option value="strong">Сильные и частые наезды</option></select></label>
 <label class="field wide" id="skip-row">Пропуски между фрагментами<select name="skip"><option value="wide">Большие, от 8 секунд</option><option value="close">Короткие, от 3 секунд</option></select></label>
+<div class="wide banner"><span>Баннер<small id="banner-note"></small></span><img id="banner-view" alt="Твой баннер" hidden><div class="row"><button type="button" id="banner-pick" class="quiet" data-lock>Выбрать картинку</button><button type="button" id="banner-drop" class="quiet bad" data-lock hidden>Убрать</button></div><input id="banner-file" type="file" accept="image/png,image/jpeg,image/webp" hidden></div>
+<label class="switch wide" id="banner-row" hidden><span>Ставить баннер в ролики</span><input id="banner-on" type="checkbox"></label>
 <details class="wide deep"><summary>Тонкая настройка</summary><div class="grid">
 <label class="field wide">Стиль<select name="look" id="look"><option value="zyablick">Квадрат, субтитры по словам</option><option value="classic">Вертикаль 9:16</option></select></label>
 <label class="field wide">Шрифт субтитров<select id="font"></select></label>
@@ -86,6 +89,7 @@
 <div class="choice" role="radiogroup" aria-label="Как публиковать"><label><input type="radio" name="mode" value="schedule"><span>По расписанию</span></label><label><input type="radio" name="mode" value="now"><span>Сразу</span></label><label><input type="radio" name="mode" value="private"><span>Приватно</span></label></div>
 <label class="field" id="times-row">Время выхода<input name="times" inputmode="text" placeholder="12:00, 16:00, 20:00"></label>
 <p class="fine" id="mode-note"></p>
+<label class="switch" id="probe-row"><span>Сначала один ролик на проверку<small>Если YouTube его заблокирует, остальные не отправлю</small></span><input type="checkbox" name="probe"></label>
 <h2>Вопросы YouTube</h2>
 <label class="field">Ролики сделаны специально для детей?<select name="kids"><option value="">Выбери</option><option value="no">Нет</option><option value="yes">Да</option></select></label>
 <label class="field">Есть реалистичный контент, созданный ИИ?<select name="synthetic"><option value="">Выбери</option><option value="no">Нет</option><option value="yes">Да</option></select></label>

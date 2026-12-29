@@ -14,16 +14,17 @@ HOME = Path(__file__).resolve().parent
 UI = HOME / 'ui'
 ASSETS = {'/':'index.html','/cat.svg':'cat.svg','/app.js':'app.js','/style.css':'style.css'}
 EP = re.compile(r'Episode_[0-9]{8}_[0-9]{6}_[0-9a-f]{6}')
-SHORT = re.compile(r'Short_(?:0[1-9]|1[0-9]|20)')
+SHORT = re.compile(r'Short_(?:0[1-9]|[1-4][0-9]|50)')
 VID = re.compile(r'[A-Za-z0-9_-]{11}')
 CH = re.compile(r'UC[A-Za-z0-9_-]{22}')
 VIDEO = frozenset('.mp4 .mkv .mov .avi .m4v .webm .ts'.split())
 VOICE = frozenset('.webm .mp4 .m4a .mp3 .wav .ogg .opus .aac'.split())
-EXT = VIDEO | VOICE | {'.srt','.json'}
+PICTURE = frozenset('.png .jpg .jpeg .webp'.split())
+EXT = VIDEO | VOICE | PICTURE | {'.srt','.json'}
 MEDIA = {'Short_Final.mp4':'video/mp4','Short.srt':'application/x-subrip','YouTube.txt':'text/plain; charset=utf-8',
          'YouTube.json':'application/json'}
 GB = 1024**3
-SETTINGS = {'save':True,'auto':False,'mode':'schedule','times':['12:00','16:00','20:00'],'kids':None,'synthetic':None,'font':studio.CAPS,'opening':'line','headline':True}
+SETTINGS = {'save':True,'auto':False,'mode':'schedule','times':['12:00','16:00','20:00'],'kids':None,'synthetic':None,'font':studio.CAPS,'opening':'line','headline':True,'limit':8,'energy':'soft','banner':True,'probe':True}
 MAX_SRT_BYTES = 32*1024**2
 
 def adjacent_srt(video):
@@ -125,7 +126,7 @@ class Desk:
 
     def state(self):
         with self.lock:
-            return {'settings':self.settings,'vidiq':bool(self.trends.key),'writer':bool(self.writer.key),'fonts':{k:v.family for k,v in self.fonts.items()},
+            return {'settings':self.settings,'banner':self.banner.stat().st_mtime_ns if self.banner.is_file() else 0,'vidiq':bool(self.trends.key),'writer':bool(self.writer.key),'fonts':{k:v.family for k,v in self.fonts.items()},
                     'speech':{'ready':self.speech.ready(),'possible':self.speech.possible(),'size':self.speech.download_size()},'youtube':self.account.channel,'manage':self.account.manage,'alerts':self.alerts[-5:],'dependencies':self.dep(),'active':self.active,'can_stop':self.can_stop,'jobs':self.jobs.copy(),
                     'queues':[x.name for x in sorted(self.root.glob('Episode_*'),reverse=True) if EP.fullmatch(x.name) and (x/'queue.json').is_file()][:80],
                     'channel':{'id':self.channel['id'],'title':self.channel['snippet']['title'],'can_schedule':self.can_schedule} if self.channel else None}
@@ -153,7 +154,7 @@ class Desk:
 
     def import_file(self,stream,length,filename):
         ext=Path(filename).suffix.lower()
-        if ext not in EXT or not 0<length<=(1024*1024 if ext=='.json' else MAX_SRT_BYTES if ext=='.srt' else 8*GB):
+        if ext not in EXT or not 0<length<=(1024*1024 if ext=='.json' else 20*1024**2 if ext in PICTURE else MAX_SRT_BYTES if ext=='.srt' else 8*GB):
             raise ValueError('Формат или размер файла не поддерживается.')
         if length>shutil.disk_usage(self.root).free-64*1024**2:self.forget_source()
         if length>shutil.disk_usage(self.root).free-64*1024**2:raise ValueError('Недостаточно свободного места.')
@@ -237,7 +238,7 @@ class Desk:
         preset=styles.get(look)
         try:maximum=int(b.get('limit',8));secs=int(b.get('seconds') or preset.seconds);part=int(part) if part else None
         except (ValueError,TypeError):raise ValueError('Неверное количество или длительность.')
-        if not 1<=maximum<=20 or not styles.MIN_SECONDS<=secs<=styles.MAX_SECONDS:raise ValueError(f'Максимум 1–20, длина {styles.MIN_SECONDS}–{styles.MAX_SECONDS} секунд.')
+        if not 1<=maximum<=episode.MOST or not styles.MIN_SECONDS<=secs<=styles.MAX_SECONDS:raise ValueError(f'Максимум 1–{episode.MOST}, длина {styles.MIN_SECONDS}–{styles.MAX_SECONDS} секунд.')
         if part is not None and not 1<=part<=999:raise ValueError('Номер части должен быть от 1 до 999.')
         if '<' in event or '>' in event:raise ValueError('Убери знаки < и > из общего заголовка.')
         style=b.get('edit_style','montage')
@@ -261,8 +262,10 @@ class Desk:
             found=self.look_around(work,report)
             ident=episode.fingerprint(src[0]);shown=self.shown().get(ident,[]) if fresh else []
             if shown:report('Эта серия уже была, ищу новые моменты')
+            fate=self.fates().get(titles._key(work),{});blocked,fine=len(fate.get('blocked',[])),len(fate.get('ok',[]))
             try:count=episode.process(src[0],dest,work,entities,srt[0] if srt else None,lang,maximum,secs,mode,crop,mute,progress=report,edit_style=style,look=look,event=event,part=part,speech=self.speech,font=self.settings['font'],
-                trends=found,opening=self.settings['opening'],top=self.settings['headline'],write=self.author(found),takes=takes,skip=skip,shown=shown)
+                trends=found,opening=self.settings['opening'],top=self.settings['headline'],write=self.author(found),takes=takes,skip=skip,shown=shown,
+                energy=self.settings['energy'],banner=self.banner if self.settings['banner'] and self.banner.is_file() else None)
             except autocut.Cancelled:
                 self.remember(dest,ident)
                 done=sum(1 for _ in self.ready(dest)) if (dest/'queue.json').is_file() else 0
@@ -278,7 +281,9 @@ class Desk:
             self.keep_source(key,dest)
             done=self.after(dest,report)
             if mode!='strict' and 0<len(data['results'])<maximum:
-                done['notice']=' '.join(x for x in (done.get('notice'),f'Просил {maximum}, но в этом видео хватило места только на {len(data["results"])}.') if x)
+                done['notice']=' '.join(x for x in (done.get('notice'),f'Просил {maximum}, без повторов в этом видео набралось {len(data["results"])}.') if x)
+            if blocked:
+                done['notice']=' '.join(x for x in (done.get('notice'),f'По этому тайтлу YouTube уже блокировал ролики: {blocked} из {blocked+fine}.') if x)
             if self.writer.key and self.writer.problem:
                 done['notice']=' '.join(x for x in (done.get('notice'),'Часть текстов собрана по шаблону: '+self.writer.problem) if x)
             return {**done,'episode':dest.name,'count':count,
@@ -432,7 +437,7 @@ class Desk:
         return done
     def configure(self,b):
         new=dict(self.settings)
-        for k in ('save','auto','headline'):
+        for k in ('save','auto','headline','banner','probe'):
             if k in b:new[k]=b[k] is True
         if 'mode' in b:
             if b['mode'] not in ('schedule','now','private'):raise ValueError('Неизвестный способ публикации.')
@@ -440,6 +445,12 @@ class Desk:
         if 'opening' in b:
             if b['opening'] not in ('line','teaser'):raise ValueError('Неизвестное начало ролика.')
             new['opening']=b['opening']
+        if 'energy' in b:
+            if b['energy'] not in autocut.ENERGY:raise ValueError('Неизвестная динамика.')
+            new['energy']=b['energy']
+        if 'limit' in b:
+            if type(b['limit'])!=int or not 1<=b['limit']<=episode.MOST:raise ValueError(f'Роликов может быть от 1 до {episode.MOST}.')
+            new['limit']=b['limit']
         if 'times' in b:new['times']=youtube.times(b['times'] if isinstance(b['times'],list) else [])
         if 'font' in b:
             if b['font'] not in self.fonts:raise ValueError('Такого шрифта нет.')
@@ -452,6 +463,23 @@ class Desk:
         if new['auto'] and None in (new['kids'],new['synthetic']):raise ValueError('Сначала ответь на вопросы YouTube о роликах.')
         episode.write_json(self.root/'.settings.json',new)
         self.settings=new
+    @property
+    def banner(self):return self.root/'.banner.png'
+    def set_banner(self,b):
+        """Keep the user's picture for all future clips; without a file it is removed."""
+        if self.active:raise ValueError('Дождись завершения текущей задачи.')
+        if not b.get('file'):return self.banner.unlink(missing_ok=True)
+        key,picture=self.given(b,'file',allow=PICTURE)
+        def run(report):
+            new=self.root/'.banner.new.png'
+            try:
+                autocut.run([autocut.binary('ffmpeg'),'-v','error','-nostdin','-y','-i',str(picture[0]),'-frames:v','1','-vf',"scale='min(1200,iw)':'min(1200,ih)':force_original_aspect_ratio=decrease,format=rgba",str(new)])
+                new.replace(self.banner)
+            except (autocut.MediaCommandError,OSError):raise ValueError('Не удалось прочитать картинку. Подойдёт PNG, JPG или WebP.') from None
+            finally:new.unlink(missing_ok=True)
+            self.configure({'banner':True})
+            return {'banner':True}
+        return self.new_job('Готовлю баннер…',run,[key])
     def look_around(self,work,report):
         """Trends for the texts. A montage never fails because of them."""
         try:return self.trends.research(work,report=report)
@@ -538,7 +566,7 @@ class Desk:
         with self.checking:
             now=datetime.now().astimezone();clips=list(self.uploaded(now))
             if not clips:return 0,[]
-            found=self.account.videos([v for _,v,_ in clips]);problems=[]
+            found=self.account.videos([v for _,v,_ in clips]);problems=[];known=[]
             for q,ident,last in clips:
                 video=found.get(ident);state,text=youtube.verdict(video);removed=video is None
                 planned=(video or {}).get('status',{}).get('publishAt')
@@ -551,8 +579,12 @@ class Desk:
                     episode.write_json(q/'check.json',{'at':now.isoformat(timespec='seconds'),'state':state,'text':text,'removed':removed})
                     if removed:(q/'publish-receipt.json').unlink(missing_ok=True)
                     title=read_json(q/'YouTube.json')['title']
+                    # A deleted video says nothing about its title; a fresh upload has not been checked yet.
+                    sent=datetime.fromisoformat(read_json(q/'upload-receipt.json')['created_at'])
+                    if video is not None and (state=='blocked' or now-sent>timedelta(hours=1)):known.append((read_json(q.parent/'queue.json').get('title',''),ident,state))
                 except (OSError,ValueError,KeyError):continue   # Deleted by the user meanwhile.
                 if state!='ok' and text!=last.get('text'):problems.append(f'«{title[:60]}»: {text}')
+            self.fated(known)
             for text in problems:
                 self.alerts.append(text)
                 try:self.notify(text)
@@ -581,6 +613,14 @@ class Desk:
         if None in (s['kids'],s['synthetic']):raise ValueError('Ответь на вопросы YouTube о роликах на вкладке «Канал».')
         batch=[(f,m) for f,m in self.ready(dest,clips) if not (f/'upload-receipt.json').exists() and not (f/'upload-pending.json').exists()]
         if not batch:raise ValueError('Нет новых роликов для публикации.')
+        data=read_json(dest/'queue.json');title=data.get('title','')
+        # The strongest scenes come out first, unless the clips are numbered parts.
+        rank={r['folder']:r.get('rank',0) for r in data['results']}
+        try:parts=read_json(dest/episode.PROJECT).get('part')
+        except (OSError,ValueError):parts=None
+        if not parts:batch.sort(key=lambda x:(rank.get(x[0].name,0),x[0].name))
+        fate=self.fates().get(titles._key(title),{})
+        first=s['probe'] and s['mode']=='schedule' and len(batch)>1 and not fate.get('ok')
         taken=self.taken()
         for p in self.root.glob('Episode_*/Short_*/publish-receipt.json'):
             try:taken.append(read_json(p)['publish_at'])
@@ -601,7 +641,33 @@ class Desk:
             episode.write_json(folder/'upload-receipt.json',{**state,'video_id':video,'privacy':privacy})
             if when:episode.write_json(folder/'publish-receipt.json',{'video_id':video,'publish_at':when})
             pending.unlink()
+            if n==1 and first and not self.passes(folder,title,report):
+                raise ValueError(f'YouTube заблокировал первый ролик по «{title}», остальные {len(batch)-1} не отправлены. Он снят с расписания.')
         return len(batch)
+    pause=staticmethod(time.sleep)
+    def passes(self,folder,title,report,rounds=10):
+        """One clip goes ahead of the rest: is it blocked? YouTube needs minutes to tell, so no answer in time means go on."""
+        ident=read_json(folder/'upload-receipt.json')['video_id']
+        for n in range(rounds):
+            report(f'Первый ролик загружен, жду проверку YouTube · {n*100//rounds}%')
+            self.pause(30)
+            try:video=self.account.videos([ident]).get(ident)
+            except youtube.YouTubeError:continue
+            if video is not None and youtube.verdict(video)[0]=='blocked':
+                self.check_uploads()
+                return False
+        return True
+    # What YouTube has said about each title; stays after the clips are deleted.
+    def fates(self):
+        try:return {k:{'ok':list(v['ok']),'blocked':list(v['blocked'])} for k,v in read_json(self.root/'.fates.json').items()}
+        except (OSError,ValueError,KeyError,TypeError,AttributeError):return {}
+    def fated(self,found):
+        have=self.fates()
+        for title,ident,state in found:
+            one=have.setdefault(titles._key(title),{'ok':[],'blocked':[]})
+            for k in one:one[k]=[x for x in one[k] if x!=ident][-99:]
+            one['blocked' if state=='blocked' else 'ok'].append(ident)
+        if found:episode.write_json(self.root/'.fates.json',have)
 
     def reveal(self,b):
         dest=self.ep(b['episode'])
@@ -763,6 +829,7 @@ class Handler(BaseHTTPRequestHandler):
                 path=UI/ASSETS[u.path]
                 return self.send_file(path,{'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.svg':'image/svg+xml'}[path.suffix])
             self.check(query)
+            if u.path=='/banner.png' and d.banner.is_file():return self.send_file(d.banner,'image/png')
             if u.path=='/api/state':return self.send_json(d.state())
             if u.path=='/api/queue':return self.send_json(d.inspect(query.get('episode',[''])[0]))
             match=re.fullmatch(r'/media/([^/]+)/([^/]+)/([^/]+)',u.path)
@@ -790,7 +857,7 @@ class Handler(BaseHTTPRequestHandler):
             methods={'/api/process':d.process,'/api/demo':d.demo,'/api/reveal':d.reveal,'/api/edit':d.edit,'/api/connect':d.connect,
                      '/api/upload':d.upload,'/api/schedule':d.schedule,'/api/settings':d.configure,
                      '/api/youtube':d.yt_connect,'/api/youtube/forget':d.yt_disconnect,'/api/publish':d.publish,'/api/retry':d.retry,'/api/speech':d.learn_speech,
-                     '/api/vidiq':d.vidiq,'/api/claude':d.claude,'/api/trends':d.explore,'/api/rewrite':d.rewrite,'/api/stop':d.stop,'/api/remix':d.remix,'/api/swap':d.swap,'/api/voice':d.voice,'/api/delete':d.delete,'/api/forget-source':d.forget_source,'/api/check':d.check_now}
+                     '/api/vidiq':d.vidiq,'/api/claude':d.claude,'/api/trends':d.explore,'/api/rewrite':d.rewrite,'/api/stop':d.stop,'/api/remix':d.remix,'/api/banner':d.set_banner,'/api/swap':d.swap,'/api/voice':d.voice,'/api/delete':d.delete,'/api/forget-source':d.forget_source,'/api/check':d.check_now}
             if u.path not in methods:raise FileNotFoundError('Действие не найдено.')
             return self.send_json({'job':methods[u.path](b)})
         except (BrokenPipeError,ConnectionResetError):pass

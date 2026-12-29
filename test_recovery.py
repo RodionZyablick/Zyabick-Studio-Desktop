@@ -33,7 +33,7 @@ class RecoveryTests(unittest.TestCase):
             def fake_cut(_source, folder, _target, start, *args, **kwargs):
                 folder.mkdir()
                 (folder/'montage.csv').write_text(f'Source start (s),Source end (s)\n{start},{start+40}\n')
-            def fake_burn(folder, width):
+            def fake_burn(folder, width, place=None):
                 (folder/'Short_Pending.mp4').write_bytes(b'partial')
                 if folder.name=='Short_01':
                     raise OSError(errno.ENOSPC,'No space left')

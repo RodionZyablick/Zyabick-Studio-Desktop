@@ -58,7 +58,7 @@ class YouTube(unittest.TestCase):
             p=patch.object(youtube,k,v);p.start();self.addCleanup(p.stop)
         t=tempfile.TemporaryDirectory();self.addCleanup(t.cleanup);self.root=Path(t.name)
         self.client=self.root/'client.json';self.client.write_text(json.dumps({'installed':{'client_id':'CI','client_secret':'CS'}}))
-        self.desk=app.Desk(self.root/'data')
+        self.desk=app.Desk(self.root/'data');self.waited=[];self.desk.pause=self.waited.append
     def browser(self,url,**change):
         q={k:v[0] for k,v in parse_qs(urlsplit(url).query).items()};self.asked=q
         answer={'state':q['state'],'code':'CODE',**change}
@@ -107,6 +107,19 @@ class YouTube(unittest.TestCase):
         self.assertEqual([v[0] for v in self.g.videos],[1,2,3])
         self.assertIn('Нет новых',self.job(self.desk.publish({'episode':d.name}))['message'])
         self.assertEqual(self.desk.inspect(d.name)['results'][0]['schedule']['publish_at'],plan[0])
+    def test_first_clip_is_checked_before_the_rest(self):
+        self.connect();self.desk.configure({'kids':False,'synthetic':False});d=self.episode(4)
+        queue=json.loads((d/'queue.json').read_text());queue['title']='Тайтл'
+        for r,n in zip(queue['results'],(3,4,1,2)):r['rank']=n
+        (d/'queue.json').write_text(json.dumps(queue))
+        shut={'uploadStatus':'processed','privacyStatus':'private','publishAt':'2099-01-01T10:00:00Z'}
+        self.g.shown={'video000001':{'status':shut,'contentDetails':{'regionRestriction':{'allowed':[]}}}}
+        with self.assertRaisesRegex(ValueError,'остальные 3 не отправлены'):self.desk.send(d,None,lambda m:None)
+        self.assertEqual(self.waited,[30]);self.assertEqual([v[0] for v in self.g.videos],[3]);self.assertEqual(len(self.g.updates),1)
+        self.assertEqual(self.desk.fates(),{app.titles._key('Тайтл'):{'ok':[],'blocked':['video000001']}})
+        # A good title is not kept waiting, and the strongest clips go first.
+        (self.desk.root/'.fates.json').write_text(json.dumps({app.titles._key('Тайтл'):{'ok':['x'],'blocked':[]}}));self.waited.clear()
+        self.assertEqual(self.desk.send(d,None,lambda m:None),3);self.assertEqual(self.waited,[]);self.assertEqual([v[0] for v in self.g.videos],[3,4,1,2])
     def test_auto_publishes_after_montage_and_survives_errors(self):
         self.connect();d=self.episode(1)
         self.desk.configure({'auto':True,'mode':'now','kids':False,'synthetic':False})
