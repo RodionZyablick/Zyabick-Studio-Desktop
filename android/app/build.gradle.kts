@@ -19,8 +19,8 @@ android {
         applicationId = "com.zyabick.studio"
         minSdk = 29
         targetSdk = 36
-        versionCode = 1070000
-        versionName = "1.7.0"
+        versionCode = 1070001
+        versionName = "1.7.1"
         ndk { abiFilters += targetAbis }
     }
 

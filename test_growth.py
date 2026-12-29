@@ -37,6 +37,9 @@ class Numbers(unittest.TestCase):
         self.assertEqual(growth.best_title(meta,{},{growth.hook('Он ушёл #аниме')}),'КТО ЗДЕСЬ? ⚡')
         self.assertEqual(growth.best_title({**meta,'title':'Моё'},known),'Моё')
         self.assertEqual(growth.lessons([],NOW),{})
+    def test_a_crowd(self):
+        alone=[video(n,'а',9000,5+n) for n in range(8)]
+        self.assertIsNone(growth.burst(alone,NOW));self.assertEqual(growth.burst(alone+[video(50+n,'а',10,4) for n in range(8)],NOW),[10,9000])
     def test_goal(self):
         some=[video(n,'а',10000,4+n%20) for n in range(60)]
         m=growth.month(some,[],1_500_000,now=NOW);self.assertEqual((m['views'],m['daily'],m['need_daily'],m['need_each']),(600000,2.0,5,25000))
@@ -67,6 +70,14 @@ class Shelves(unittest.TestCase):
         for bad in ({'items':[],'place':'queue'},{'items':[{'episode':'../x','clip':'Short_01'}],'place':'queue'},{'items':[{'episode':d.name,'clip':'Short_02'}],'place':'x'}):self.assertRaises(ValueError,self.desk.shelf,bad)
         # The history outlives the files: the same moment is known after the episode is deleted.
         shutil.rmtree(d);self.assertEqual(len(self.desk.published()),3);self.assertTrue(growth.repeats({'source_id':'src','spans':[[60,90]]},self.desk.published()))
+    def test_file_name_leaves_the_waiting_texts(self):
+        d=self.episode(3);junk='Киберпанк Бегущие по краю 2 сезо ниме сериал онлайн на русском'
+        for n,x in enumerate(sorted(d.glob('Short_*')),1):
+            title='НЕ ТЕБЕ ЕГО УБИВАТЬ! ☠️ #аниме';meta={'title':title if n<3 else 'Моё','title_candidates':[title],'description':f'«Не тебе его убивать!»\n\nСцена из «{junk}». Да.','tags':[junk],'work':junk,'lines':[[0,2,'Не тебе его убивать!']]}
+            (x/'YouTube.json').write_text(json.dumps(meta))
+        (d/'Short_02/upload-receipt.json').write_text('{}');self.desk.mend();a,b,c=(json.loads((d/f'Short_0{n}/YouTube.json').read_text()) for n in (1,2,3))
+        self.assertIn('Сцена из «Киберпанк: Бегущие по краю»',a['description']);self.assertRegex(a['title'],'^НЕ ТЕБЕ ЕГО УБИВАТЬ!.*#киберпанк');self.assertNotIn('онлайн',json.dumps(a['tags'],ensure_ascii=False))
+        self.assertIn(junk,b['description']);self.assertEqual(c['title'],'Моё')
     def test_one_blocked_anime_does_not_stop_another(self):
         self.connect();self.desk.configure({'kids':False,'synthetic':False});a,b=self.episode(2),None
         q=json.loads((a/'queue.json').read_text());q['title']='Первый';(a/'queue.json').write_text(json.dumps(q))

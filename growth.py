@@ -108,6 +108,15 @@ def best_title(meta, known, used=()):
     return max(free, key=lambda t: rate(t, known) * (1 - .06 * options.index(t)))
 
 
+def burst(videos, now=None):
+    """[usual views of clips that came out four and more within half an hour, usual views of the others], if there is a clear difference."""
+    now = now or datetime.now(timezone.utc)
+    old = sorted((when(v['at']), v['views']) for v in videos if v.get('at') and now - when(v['at']) > timedelta(days=2))
+    crowd = [v for t, v in old if sum(abs(t - x) <= timedelta(minutes=30) for x, _ in old) >= 4]
+    alone = [v for t, v in old if sum(abs(t - x) <= timedelta(minutes=30) for x, _ in old) < 4]
+    return [middle(crowd), middle(alone)] if len(crowd) >= 5 and len(alone) >= 5 and middle(crowd) < .7 * middle(alone) else None
+
+
 def advise(meta, used=()):
     """What is worth improving before the clip comes out. Only what a person can check by eye."""
     found, text = [], _plain(meta.get('title', ''))
@@ -161,6 +170,8 @@ def advice(found, plan, known, stock=0, daily=0, blocked=()):
     for sign, times in sorted(known.items(), key=lambda x: -abs(math.log(x[1])))[:1]:
         if not .85 < times < 1.18:
             result.append({'text': ('Чаще' if times > 1 else 'Реже') + ' ставь названия ' + SIGNS[sign][0], 'why': 'На канале такие набирают ' + (f'в {times:.1f} раза больше' if times > 1 else f'в {1 / times:.1f} раза меньше').replace('.', ',') + '. Программа уже учитывает это сама.'})
+    if found.get('burst'):
+        result.insert(0, {'text': 'Не выпускай пачкой', 'why': f'Ролики, вышедшие по четыре и больше за полчаса, обычно набирают {short(found["burst"][0])}, вышедшие отдельно — {short(found["burst"][1])}. Выбери «По расписанию».'})
     hours = found.get('hours') or []
     if len(hours) >= 2 and hours[0]['views'] >= 1.3 * max(1, hours[-1]['views']):
         result.append({'text': f'Лучшее время: {hours[0]["name"]} ч', 'why': f'Ролики в это время набирают {short(hours[0]["views"])}, в {hours[-1]["name"]} ч — {short(hours[-1]["views"])}.'})

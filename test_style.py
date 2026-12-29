@@ -56,6 +56,16 @@ class Texts(unittest.TestCase):
             self.assertLessEqual(len(meta['description'].encode()),5000)
             self.assertNotIn('{',meta['description']+meta['title'])
             self.assertEqual(titles.warnings(meta),[],work)
+    def test_name_from_a_site(self):
+        for work in ('Киберпанк Бегущие по краю 2 сезо ниме сериал онлайн на русском','Киберпанк Бегущие по краю 2 сезон аниме сериал онлайн на русском.mp4','Смотреть аниме Киберпанк Бегущие по краю смотреть онлайн бесплатно в хорошем качестве'):
+            self.assertEqual(titles.plain(work),'Киберпанк Бегущие по краю',work)
+            self.assertEqual(titles.find(work)['title_tags'][0],'#киберпанк')
+        self.assertEqual(titles.numbers('Киберпанк Бегущие по краю 2 сезо ниме сериал')[0],2)
+        self.assertEqual(titles.plain('Смотреть аниме Блич 5 серия онлайн'),'Блич');self.assertEqual(titles.plain('Сериал Онлайн'),'Сериал Онлайн')
+    def test_a_foreign_line_is_not_a_title(self):
+        cues=[studio.Cue(0,2,"Don't you red for?"),studio.Cue(2,4,'Не тебе его убивать!'),studio.Cue(4,6,'Роман, тебе нормально?')]
+        self.assertFalse([x for x in titles.phrases(cues) if 'red' in x])
+        self.assertTrue(titles.phrases(cues[:1]))
     def test_name_without_the_episode(self):
         for work,name in (('Неизвестный тайтл 5 серия','Неизвестный тайтл'),('[Rel] Наруто - 05 (1080p) [AB12].mkv','Наруто'),('Solo.Leveling.S02E05.1080p.WEB-DL','Solo Leveling'),
                           ('2 сезон 3 серия Блич','Блич'),('Блич 7-я серия','Блич'),('Re:Zero 3rd season','Re:Zero'),('Моб Психо 100','Моб Психо 100'),('Кайдзю № 8','Кайдзю № 8'),

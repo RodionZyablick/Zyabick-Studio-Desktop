@@ -499,6 +499,7 @@ function drawPlan(){
    const go=btn((app.settings.mode==="schedule"?"Поставить в расписание ":"Опубликовать ")+clips(send.length),"go");
    go.onclick=()=>{if(busy||needChannel())return;if(app.settings.mode==="now"&&!confirm(`Опубликовать для всех прямо сейчас: ${clips(send.length)}?`))return;wrap(async()=>{unsaved();const r=await waitJob((await api("/api/release",{items:send.map(ref)})).job);view("plan");status(`Отправлено на YouTube: ${r.published}.`);})();};
    acts.append(go);
+   if(app.settings.mode==="now"&&send.length>2){const b=btn("Включить расписание");b.onclick=wrap(async()=>{await api("/api/settings",{mode:"schedule"});await refresh();await showPlan();status("Теперь ролики выйдут по одному: "+app.settings.times.join(", ")+".");});acts.append(node("p","Сейчас они выйдут все разом. По расписанию каждый получит своё время, а YouTube успеет проверить права.","fine"),b);}
   }
   const need=free(7)-board.queue.length;
   if(board.archive.length&&need>0){const line=node("div",null,"row");for(const [n,name] of [[1,"на сегодня"],[3,"на 3 дня"],[7,"на неделю"]]){if(free(n)-board.queue.length<=0)continue;const b=btn("Добрать "+name);b.onclick=wrap(async()=>{const r=(await api("/api/fill",{days:n})).job;await showPlan();status(r.moved<r.need?`Добрал ${r.moved} из ${r.need}: больше подходящих в архиве нет.`:`Добрал из архива: ${clips(r.moved)}. Проверь и отправляй.`);});line.append(b);}acts.append(line);}

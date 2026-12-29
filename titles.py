@@ -28,6 +28,7 @@ _END = re.compile(r'''(?<![\w-])(?:
     s\d{1,2}(?:\s*e\d+)?|e\d{1,4}|\d{1,2}x\d{2,3}|
     (?:сезон|серия|серии|эпизод|часть|season|episode|part|ep)\s*[№\#]?\s*\d+|
     \d+(?:\s*-?\s*(?:й|я|ый|ая|st|nd|rd|th))?\s*(?:сезон|серия|серии|эпизод|часть|season|episode|part)|
+    \d+\s*сез\w*|   # sites and phones cut long names: «2 сезо ниме сериал»
     (?:19|20)\d\d(?=\s*$|\s+(?:web|bd|blu|hd|dvd|\d{3,4}p))|
     \d{3,4}[pр]|4k|web(?:-?dl(?:rip)?|-?rip)|bd-?rip|bdremux|blu-?ray|hdtv(?:rip)?|hd-?rip|dvd-?rip|remux|x26[45]|h\.?\s?26[45]|hevc|10-?bit|
     (?:tv|тв)-\d|anilibria|анилибрия|anidub|анидаб|animevost|jam\s?club|studio\s?band|shiza|субтитры|озвучка
@@ -49,7 +50,10 @@ def plain(work):
     text = ' '.join(text.split())
     # A lone number at the end is an episode, but not in «Моб Психо 100» and «Кайдзю № 8».
     text = re.sub(r'(?<=\w)(?:\s+[-–—]\s+\d{1,4}|(?<!кайдзю)(?<!kaiju)\s+\d{1,2})$', '', text, flags=re.I)
+    # What a site adds around the name: «Смотреть аниме … сериал онлайн на русском».
     text = text.strip(' -–—,.:;|')
+    bare = _SITE_END.sub('', _SITE_START.sub('', text)).strip(' -–—,.:;|')
+    text = bare if re.search(r'\w', bare) else text
     return text if re.search(r'\w', text) else whole
 
 
@@ -81,14 +85,21 @@ def strength(text):
         + bool(_YOU.search(text.casefold())) - .5 * abs(len(words) - 4)
 
 
+_SITE_START = re.compile(r'^(?:(?:смотреть|скачать|онлайн|аниме|сериал|мультсериал|watch|anime)\b[\s:«"]*)+', re.I)
+_SITE_END = re.compile(r'(?:[\s,.|»"–—-]+(?:смотреть|скачать|онлайн|аниме|сериал|мультсериал|бесплатно|на русском(?: языке)?|в хорошем качестве|все серии|подряд|online|free|anime))+$', re.I)
+
+
 def phrases(cues):
     """Short spoken lines that can be a title, best first."""
     found = []
+    # In a Russian dub a line in Latin letters is a mistake of the recognition: «DON'T YOU RED FOR».
+    latin = lambda t: len(re.findall('[a-z]', t, re.I)) > len(re.findall('[а-яё]', t, re.I))
+    russian = not latin(' '.join(c.words for c in cues))
     for cue in cues:
         for text in re.findall(r'[^.!?…]+(?:[.!?…]+|$)', cue.words):
             words = re.sub(r'[<>«»"“”*_]', '', text).strip(' ,;:–—-').split()
             text = ' '.join(words)
-            if not 2 <= len(words) <= 7 or not 8 <= len(text) <= 44:
+            if not 2 <= len(words) <= 7 or not 8 <= len(text) <= 44 or russian and latin(text):
                 continue
             found.append((strength(text) - .02 * cue.start, text))
     result = []
@@ -190,7 +201,7 @@ def numbers(name):
     def find_one(words, short):
         found = re.search(rf'(?:{words})[a-zа-я]*\s*[№#]?\s*(\d{{1,4}})\b|\b(\d{{1,4}})(?:\s*-?\s*(?:й|я|ый|ая|st|nd|rd|th))?\s*(?:{words}){short}', text, re.I)
         return int(found[1] or found[2]) if found else None
-    season = find_one(r'сезон|season|\btv-|\bтв-', '') or (int(x[1]) if (x := re.search(r'\bs(\d{1,2})\b', text, re.I)) else None)
+    season = find_one(r'сезо|season|\btv-|\bтв-', '') or (int(x[1]) if (x := re.search(r'\bs(\d{1,2})\b', text, re.I)) else None)
     episode = find_one(r'сери|эпизод|episode|\bep\b|\bэп\b', '')
     if episode is None:
         # «Наруто - 05», «Наруто [05]»: a number of its own after the name.

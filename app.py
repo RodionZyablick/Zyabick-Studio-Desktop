@@ -10,7 +10,7 @@ import argparse, hmac, json, math, os, re, secrets, shutil, stat, subprocess, sy
 import asr, autocut, episode, growth, journal, mind, studio, styles, titles, trends, writer, youtube, batch_upload, schedule_release
 from upload_private import selected_channel
 
-VERSION = '1.7.0'
+VERSION = '1.7.1'
 HOME = Path(__file__).resolve().parent
 UI = HOME / 'ui'
 ASSETS = {'/':'index.html','/cat.svg':'cat.svg','/app.js':'app.js','/style.css':'style.css'}
@@ -97,6 +97,7 @@ class Desk:
         self.journal.add('start',version=VERSION,device=self.device())
         self.recover()
         self.catch_up()
+        self.mend()
 
     def device(self):
         import platform
@@ -467,7 +468,7 @@ class Desk:
             have=self.growth();stamp=now.isoformat(timespec='seconds');counts=have.get('counts',[]);total=trends.counter(self.account)
             if total is not None:counts=[*(x for x in counts if x['at'][:10]!=stamp[:10]),{'at':stamp,'views':total}][-90:]
             report('Смотрю удержание')
-            exact=kept=None;problem=''
+            exact=kept=None;problem='';found['burst']=growth.burst(videos)
             try:exact,kept=trends.analytics(self.account)
             except ValueError as e:problem=str(e)
             episode.write_json(self.root/'.growth.json',{'at':stamp,'videos':videos,'found':found,'lessons':growth.lessons(videos),'counts':counts,'exact':exact,'kept':kept,'kept_problem':problem,'learned':len(known['views'])})
@@ -646,6 +647,21 @@ class Desk:
                 video=read_json(p)['video_id']
                 if video not in known:self.note_published(p.parent,video,read_json(p.parent/'YouTube.json'))
             except (OSError,ValueError,KeyError,TypeError,StopIteration):continue
+    def mend(self):
+        """Clips that wait since before 1.7.1 may carry a file name instead of the anime: «2 сезо ниме сериал онлайн». Their texts are made again; what the author wrote stays."""
+        for p in sorted(self.root.glob('Episode_*/Short_*/YouTube.json')):
+            try:
+                q=p.parent;meta=read_json(p);work=meta.get('work') or ''
+                if any((q/f).exists() for f in ('upload-receipt.json','upload-pending.json')) or meta.get('mended') or meta['title'] not in (meta.get('title_candidates') or []) or not meta.get('lines'):continue
+                named=re.search(r'Сцена из «(.+?)»\.',meta['description'])
+                if not named or named[1]==titles.find(work)['name'] or titles.find(named[1])['name']==named[1]:continue
+                try:info=read_json(q.parent/episode.PROJECT).get('info')
+                except (OSError,ValueError):info=None
+                part=re.search(r'ЧАСТЬ (\d+)',meta['title'])
+                new=titles.compose(work,[studio.Cue(*x) for x in meta['lines']],int(q.name[-2:]),'',int(part[1]) if part else None,info=info)
+                new['title']=next((t for t in new['title_candidates'] if growth.hook(t)==growth.hook(meta['title'])),new['title'])
+                studio.write_texts(q,{**meta,**new,'mended':True})
+            except (OSError,ValueError,KeyError,TypeError):continue
     def sort_out(self,dest):
         """A finished montage: the best go to the queue, repeats and the rest to the archive, and every title is chosen by what works on the channel."""
         data=read_json(dest/'queue.json');rows=data['results'];past=self.published();used={growth.hook(x['title']) for x in past};known=self.growth().get('lessons',{})
