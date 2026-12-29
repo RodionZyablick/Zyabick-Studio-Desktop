@@ -214,6 +214,11 @@ def save_clip(episode, clip):
     return 'true'
 
 
+def share_file(episode, clip, place):
+    """The file for another platform: TikTok gets the one without the banner."""
+    return clip_file(episode, clip, _server.desk.for_place(_server.desk.clip(episode, clip), place)[0])
+
+
 def save_report():
     path = next((_server.desk.root / '.report').glob('ShiroCut-report-*.txt'))
     _server.desk.host.saveText(str(path), path.name)

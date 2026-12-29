@@ -40,6 +40,19 @@ class Numbers(unittest.TestCase):
     def test_a_crowd(self):
         alone=[video(n,'а',9000,5+n) for n in range(8)]
         self.assertIsNone(growth.burst(alone,NOW));self.assertEqual(growth.burst(alone+[video(50+n,'а',10,4) for n in range(8)],NOW),[10,9000])
+    def test_every_account_gets_its_own(self):
+        row=lambda n,work='Дандадан',mood='fight',**k:{'episode':'E','clip':f'Short_{n:02d}','work':work,'source_id':work,'spans':[[n*60,n*60+30]],'rank':n,'of':9,'mark':0,'part':False,'mood':mood,**k}
+        rows=[row(1),row(2),row(3,mood='love'),row(4),row(5,'Блич'),row(6,spans=[[62,90]]),row(7,mark=-1)];names=lambda d:{k:[x['clip'][-1] for x in v] for k,v in d.items()}
+        a,b,love,inst=({'id':i,'place':p,'theme':t} for i,p,t in (('a','tiktok',''),('b','tiktok',''),('l','tiktok','mood:love'),('i','instagram','')))
+        got=names(growth.deal(rows,[a,b,love,inst],[],2,'d'));self.assertEqual(got['l'],['3'])
+        tik=got['a']+got['b']+got['l'];self.assertEqual(sorted(tik),['1','2','3','4','5']);self.assertEqual(len(got['i']),2)
+        out={**row(1),'account':'a','place':'tiktok','day':'d'};got=names(growth.deal(rows,[a,b],[out],2,'d'))
+        self.assertEqual(len(got['a']),1);self.assertFalse({'1','6','7'}&{*got['a'],*got['b']})
+        # «Not here» is about one account only, and does not use up the day.
+        got=names(growth.deal(rows,[a,b],[{**out,'skip':True}],9,'d'));self.assertNotIn('1',got['a']);self.assertIn('1',got['b'])
+        self.assertEqual(names(growth.deal(rows,[{**a,'theme':'work:блич'}],[],5,'d'))['a'],['5'])
+    def test_caption(self):
+        self.assertEqual(growth.caption({'title':'ОН УШЁЛ? 😳 #дандадан #аниме','description':'«Он ушёл»\n\n#АНИМЕ #shorts #мистика'}),'ОН УШЁЛ? 😳\n\n#дандадан #аниме #мистика')
     def test_goal(self):
         some=[video(n,'а',10000,4+n%20) for n in range(60)]
         m=growth.month(some,[],1_500_000,now=NOW);self.assertEqual((m['views'],m['daily'],m['need_daily'],m['need_each']),(600000,2.0,5,25000))
@@ -70,6 +83,23 @@ class Shelves(unittest.TestCase):
         for bad in ({'items':[],'place':'queue'},{'items':[{'episode':'../x','clip':'Short_01'}],'place':'queue'},{'items':[{'episode':d.name,'clip':'Short_02'}],'place':'x'}):self.assertRaises(ValueError,self.desk.shelf,bad)
         # The history outlives the files: the same moment is known after the episode is deleted.
         shutil.rmtree(d);self.assertEqual(len(self.desk.published()),3);self.assertTrue(growth.repeats({'source_id':'src','spans':[[60,90]]},self.desk.published()))
+    def test_other_platforms(self):
+        d=self.episode(4);q=json.loads((d/'queue.json').read_text());q.update(title='Дандадан',source_id='src')
+        for n,x in enumerate(q['results'],1):x.update(rank=n,source_spans=[[n*60,n*60+30]])
+        (d/'queue.json').write_text(json.dumps(q))
+        for bad in ({'place':'vk','name':'x'},{'place':'tiktok','name':' @ '},{'place':'tiktok','name':'x','theme':'mood:?'}):self.assertRaises(ValueError,self.desk.add_account,bad)
+        self.desk.add_account({'place':'tiktok','name':'@one'});self.desk.add_account({'place':'tiktok','name':'two','theme':'work:Дандадан'});self.desk.configure({'each':1})
+        self.assertRaisesRegex(ValueError,'уже есть',self.desk.add_account,{'place':'tiktok','name':'ONE'});self.assertRaises(ValueError,self.desk.configure,{'each':0})
+        again=__import__('app').Desk(self.desk.root);self.assertEqual([a['name'] for a in again.settings['accounts']],['one','two'])
+        s=self.desk.share();one,two=s['accounts'];self.assertEqual((one['clips'][0]['clip'],two['clips'][0]['clip']),('Short_02','Short_01'));self.assertIn('T1',two['clips'][0]['text'])
+        put=lambda a,c,w:self.desk.hand({'account':a['id'],'episode':d.name,'clip':c,'what':w})
+        put(two,'Short_01','out');s=self.desk.share();self.assertEqual((s['accounts'][1]['clips'],s['accounts'][1]['today'],len(s['recent'])),([],1,1))
+        self.assertRaisesRegex(ValueError,'уже вышел',put,one,'Short_01','out');put(one,'Short_02','skip');self.assertEqual(self.desk.share()['accounts'][0]['clips'][0]['clip'],'Short_03')
+        put(two,'Short_01','undo');self.assertEqual(self.desk.share()['accounts'][1]['today'],0);self.assertRaises(ValueError,put,two,'Short_01','undo')
+        put(two,'Short_01','out');self.desk.drop_account({'id':two['id']});self.assertNotEqual(self.desk.share()['accounts'][0]['clips'][0]['clip'],'Short_01');self.assertRaises(ValueError,self.desk.drop_account,{'id':'x'})
+        # A clip blocked on YouTube for its rights does not go anywhere else.
+        (d/'Short_03/upload-receipt.json').write_text(json.dumps({'video_id':'v'*11,'created_at':'2026-12-28T10:00:00+00:00','privacy':'public'}));(d/'Short_03/check.json').write_text(json.dumps({'state':'blocked','text':'x'}))
+        self.assertEqual(self.desk.share()['accounts'][0]['clips'][0]['clip'],'Short_04')
     def test_file_name_leaves_the_waiting_texts(self):
         d=self.episode(3);junk='Киберпанк Бегущие по краю 2 сезо ниме сериал онлайн на русском'
         for n,x in enumerate(sorted(d.glob('Short_*')),1):

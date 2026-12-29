@@ -198,10 +198,10 @@ def captions(folder,cues,style,accent,font='',top=''):
 def process(source,out,work,entities='',srt=None,lang='',maximum=8,target=None,
             sensitivity='normal',crop=False,mute=False,model='small',width=1080,progress=print,demo=False,edit_style='montage',
             look='classic',event='',part=None,speech=None,font='',trends=None,opening='line',top=True,write=None,takes=0,skip='smooth',shown=(),energy='off',banner=None,
-            songs=(),heard=(),known=None,scout=None,marks=(),info=None,texts=None,choose=False,planned=None,about=None):
+            songs=(),heard=(),known=None,scout=None,marks=(),info=None,texts=None,choose=False,planned=None,about=None,clean=False):
     """takes: number of takes in a montage, 0 decides by the scene. skip: how much is left out between them. A montage ignores target.
     shown: [(start,end)] of this video in earlier montages, to be avoided.
-    energy: a key of autocut.ENERGY. banner: a prepared PNG, shown once in every clip where it covers least.
+    energy: a key of autocut.ENERGY. banner: a prepared PNG, shown once in every clip where it covers least. clean: keep the same clip without the banner too.
     songs: [(start,end)] never to be used, on top of what is found here. heard: loudness curves of other episodes of this title.
     known: a file that keeps the slow analysis of this video for the next time.
     scout(vid,duration,cues) -> mind.checked(...) or None. marks: examples for taste.judge.
@@ -296,7 +296,7 @@ def process(source,out,work,entities='',srt=None,lang='',maximum=8,target=None,
               'songs':[[round(a,1),round(b,1)] for a,b in songs],**(about or {}),**({'choosing':True} if choose else {})}
     avoid=[(a,b,4) for a,b in shown]
     p={'work':work,'entities':entities,'event':event,'part':part,'look':look,'width':width,'crop':crop,'mute':mute,'font':font,'opening':opening,'top':top,
-       'energy':energy,'banner':BANNER if banner else '','takes':takes,'skip':skip,'target':target,'montage':montage,'duration':duration,'vid':vid,'audio':audio,
+       'energy':energy,'banner':BANNER if banner else '','clean':clean,'takes':takes,'skip':skip,'target':target,'montage':montage,'duration':duration,'vid':vid,'audio':audio,
        'songs':songs,'moments':moments,'info':info,'noises':noises,'songs_by':by}
     if banner:shutil.copyfile(banner,out/BANNER)
     if montage and not demo:
@@ -415,7 +415,7 @@ def used_hooks(out,manifest,but=None):
 
 PREVIEWS='previews'
 PROJECT='project.json'
-BANNER='banner.png'
+BANNER='banner.png';CLEAN='Short_Clean.mp4'
 # How many seconds of a clip its neighbours may have shown: first none, then a little if the clips do not add up.
 REPEATS=(1.,4.,8.,12.)
 
@@ -514,10 +514,14 @@ def make_clip(p,source,folder,number,plan,used,trends,write,progress):
             place=autocut.banner_place(source,segments,p['vid'],crop,width,height,picture,[(c.start,c.end,titles.strength(c.words)) for c in timed],style.karaoke)
             row['banner']={'at':round(place[3],2),'seconds':autocut.BANNER_SECONDS}
         stage='сохранить MP4 с субтитрами'
-        if style.karaoke:autocut.render(source,folder,segments,p['vid'],None if p['mute'] else p['audio'],width,height,style.fps,crop,'Short_Pending.mp4',lambda n:progress(f'{n}%'),punches,place,joins)
-        else:burn(folder,width,place)
+        clean=CLEAN if place and p.get('clean') else None
+        if style.karaoke:autocut.render(source,folder,segments,p['vid'],None if p['mute'] else p['audio'],width,height,style.fps,crop,'Short_Pending.mp4',lambda n:progress(f'{n}%'),punches,place,joins,clean)
+        else:
+            if clean:burn(folder,width);(folder/'Short_Pending.mp4').replace(folder/clean)
+            burn(folder,width,place)
         stage='проверить финальный MP4'
         seconds=media_check(folder,length,width,'Short_Pending.mp4',height)
+        if clean:media_check(folder,length,width,clean,height)
         (folder/'Short_Pending.mp4').replace(folder/'Short_Final.mp4')
         shutil.rmtree(folder/'fonts',ignore_errors=True)
         return {**row,'state':'ready_for_review','title':meta['title'],'seconds':seconds}
@@ -534,6 +538,18 @@ def make_clip(p,source,folder,number,plan,used,trends,write,progress):
         return {**row,'state':'failed','reason':reason}
 
 UNVOICED='Short_Unvoiced.mp4'
+
+def same_sound(folder):
+    """The clip without the banner gets the sound of the finished one: a voice is added or taken off in both."""
+    clean=folder/CLEAN;new=folder/'Short_Clean.new.mp4'
+    if not clean.is_file():return
+    try:
+        autocut.run([autocut.binary('ffmpeg'),'-v','error','-nostdin','-y','-i',CLEAN,'-i','Short_Final.mp4','-map','0:v:0','-map','1:a:0','-map_metadata','-1','-c','copy','-movflags','+faststart',new.name],folder)
+        new.replace(clean)
+    except BaseException:
+        # Without its own sound it must not go anywhere.
+        clean.unlink(missing_ok=True);raise
+    finally:new.unlink(missing_ok=True)
 
 def add_voice(folder,recording):
     """Mix the user's voice into a finished clip. The clip's own sound steps back while they speak; the picture is not encoded again."""
@@ -555,14 +571,14 @@ def add_voice(folder,recording):
         if source is final:
             # A copy first: the finished clip is in its place at every moment.
             shutil.copyfile(final,folder/'Short_Unvoiced.tmp');(folder/'Short_Unvoiced.tmp').replace(base)
-        mixed.replace(final)
+        mixed.replace(final);same_sound(folder)
     finally:
         mixed.unlink(missing_ok=True);(folder/'Short_Unvoiced.tmp').unlink(missing_ok=True)
 
 def drop_voice(folder):
     base=Path(folder)/UNVOICED
     if not base.is_file():raise ValueError('У этого ролика нет твоей озвучки.')
-    base.replace(Path(folder)/'Short_Final.mp4')
+    base.replace(Path(folder)/'Short_Final.mp4');same_sound(Path(folder))
 
 SWAPPED=('source_spans','title','seconds','banner')
 

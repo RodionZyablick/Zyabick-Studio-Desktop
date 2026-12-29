@@ -639,13 +639,13 @@ def banner_input(place):
     return ['-loop', '1', '-framerate', '30', '-t', f'{BANNER_SECONDS}', '-i', place[0]] if place else []
 
 
-def banner_graph(video, number, place, ass):
-    """Captions over [video], and over them the banner from input `number`, as [v]."""
+def banner_graph(video, number, place, ass, clean=False):
+    """Captions over [video], and over them the banner from input `number`, as [v]. clean: the same without the banner as [clean]."""
     if not place:
         return f'[{video}]{ass}[v]'
     _, w, h, at, x, y = place
     return (f'[{number}:v]scale={w}:{h},format=yuva420p,fade=t=in:d=0.3:alpha=1,fade=t=out:st={BANNER_SECONDS - .3}:d=0.3:alpha=1,setpts=PTS+{at}/TB[banner];'
-            f"[{video}]{ass}[text];[text][banner]overlay={x}:{y}:eof_action=pass:enable='between(t,{at},{at + BANNER_SECONDS})',format=yuv420p[v]")
+            f"[{video}]{ass}{',split[text][plain];[plain]format=yuv420p[clean]' if clean else '[text]'};[text][banner]overlay={x}:{y}:eof_action=pass:enable='between(t,{at},{at + BANNER_SECONDS})',format=yuv420p[v]")
 
 
 def joints(source, vid, segments, lines, duration):
@@ -667,8 +667,10 @@ def joints(source, vid, segments, lines, duration):
     return found
 
 
-def render(source, folder, segments, vid, audio, width, height, fps, crop, name, tell=lambda percent: None, moments=(), banner=None, joins=()):
-    """Cut, join and burn Short.ass in one pass: faster than three encodes, and nothing is lost between them."""
+def render(source, folder, segments, vid, audio, width, height, fps, crop, name, tell=lambda percent: None, moments=(), banner=None, joins=(), clean=None):
+    """Cut, join and burn Short.ass in one pass: faster than three encodes, and nothing is lost between them.
+    clean: a second file, the same clip without the banner."""
+    clean = clean if banner else None
     inputs, chains = [], []
     joins = list(joins) or [(0, 0)] * (len(segments) - 1)
     for n, (start, length) in enumerate(segments):
@@ -696,7 +698,7 @@ def render(source, folder, segments, vid, audio, width, height, fps, crop, name,
     chains.append(f'[{video}]null[joined];[{heard}]anull[a]')
     zoom = pushed(moments, width, height, fps) + ',' if moments else ''
     inputs += banner_input(banner)
-    chains.append(banner_graph('joined', len(segments), banner, f'{zoom}ass=Short.ass{fonts}'))
+    chains.append(banner_graph('joined', len(segments), banner, f'{zoom}ass=Short.ass{fonts}', bool(clean)))
     total, shown = sum(n for _, n in segments), [-2]
 
     def progress(line):
@@ -705,9 +707,13 @@ def render(source, folder, segments, vid, audio, width, height, fps, crop, name,
             if percent >= shown[0] + 2:
                 shown[0] = percent
                 tell(percent)
-    run([binary('ffmpeg'), '-v', 'error', '-nostdin', '-progress', 'pipe:1', *inputs, '-filter_complex', ';'.join(chains), '-map', '[v]', '-map', '[a]',
+    if clean:
+        chains[-2] = chains[-2].replace('anull[a]', 'asplit[a][same]')
+    out = lambda video, sound, file: ['-map', video, '-map', sound,
          '-map_metadata', '-1', '-map_chapters', '-1', '-c:v', 'libx264', '-preset', 'fast', '-crf', '19', '-threads', '4', '-pix_fmt', 'yuv420p',
-         '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', name], folder, tell=progress)
+         '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', file]
+    run([binary('ffmpeg'), '-v', 'error', '-nostdin', '-progress', 'pipe:1', *inputs, '-filter_complex', ';'.join(chains),
+         *out('[v]', '[a]', name), *(out('[clean]', '[same]', clean) if clean else [])], folder, tell=progress)
 
 
 def cut(source, output, target=44, start=None, mode='fit', keep_audio=True, width=1080, inform=print, speech=(), segments=None, height=None, fps=30):

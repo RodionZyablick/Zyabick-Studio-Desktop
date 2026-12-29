@@ -22,8 +22,8 @@ const uploader=$("#video"),srtInput=$("#srt"),sidecar=$("#sidecar"),stage=$("#pi
 function node(tag,text,cls){const n=document.createElement(tag);if(text!=null)n.textContent=text;if(cls)n.className=cls;return n;}
 function view(name){
  document.querySelectorAll("[data-screen]").forEach(el=>el.hidden=el.dataset.screen!==name);
- document.querySelectorAll("[data-view]").forEach(el=>el.setAttribute("aria-pressed",String(el.dataset.view===(name==="trends"?"channel":name))));
- scrollTo(0,0);if(name==="more")numbers();if(name==="plan")showPlan().catch(e=>status(e.message,true));if(name==="channel")growth().catch(e=>status(e.message,true));
+ document.querySelectorAll("[data-view]").forEach(el=>el.setAttribute("aria-pressed",String(el.dataset.view===(name==="trends"?"channel":name==="share"?"plan":name))));
+ scrollTo(0,0);if(name==="more")numbers();if(name==="share")showShare().catch(e=>status(e.message,true));if(name==="plan")showPlan().catch(e=>status(e.message,true));if(name==="channel")growth().catch(e=>status(e.message,true));
 }
 document.querySelectorAll("[data-view]").forEach(el=>el.onclick=()=>view(el.dataset.view));
 $("#to-create").onclick=()=>view("create");
@@ -523,6 +523,47 @@ function drawPlan(){
   root.append(line);
  });
 }
+// Other platforms: every account gets its own clips, the app opens with the clip, the text is copied.
+const places={tiktok:"TikTok",instagram:"Instagram"},moods={fight:"Драки",laugh:"Смешное",sad:"Грустное",love:"Романтика",mystery:"Загадки"};
+const opened=new Set();
+async function showShare(){
+ const s=await api("/api/share"),list=$("#share-list"),theme=$("#acc-theme"),was=theme.value,none=!s.accounts.length;
+ $("#share-hint").textContent=none?"Добавь аккаунты, и программа каждый день подберёт каждому свои ролики. Один момент не выйдет на площадке дважды.":"Переключись в приложении на нужный аккаунт, потом жми «Открыть». Текст уже будет скопирован.";
+ $("#each-box").hidden=none;$("#add-account").open=none;
+ theme.replaceChildren(new Option("Всё подряд",""));
+ for(const m of Object.keys(moods))theme.add(new Option(moods[m],"mood:"+m));for(const w of s.works)theme.add(new Option("Только «"+w+"»","work:"+w));
+ if([...theme.options].some(o=>o.value===was))theme.value=was;
+ const each=$("#each");each.replaceChildren();
+ for(const n of [1,3,5,10]){const b=btn(String(n),"");b.setAttribute("aria-pressed",String(n===s.each));b.onclick=wrap(async()=>{await api("/api/settings",{each:n});await showShare();});each.append(b);}
+ list.replaceChildren();
+ for(const a of s.accounts){
+  const box=node("div",null,"account"),head=node("div",null,"account-head"),name=node("div"),gone=btn("Убрать");
+  name.append(node("b","@"+a.name),node("small",[places[a.place],a.about||"всё подряд",`сегодня ${a.today} из ${s.each}`].join(" · ")));
+  gone.onclick=wrap(async()=>{if(!confirm(`Убрать @${a.name} из программы? Сам аккаунт и отметки о вышедших роликах останутся.`))return;await api("/api/account/forget",{id:a.id});await showShare();});
+  head.append(name,gone);box.append(head);
+  if(!a.clips.length)box.append(node("p",a.today>=s.each?"На сегодня всё.":"Подходящих роликов нет: собери новую серию или смени тему.","fine"));
+  for(const x of a.clips){
+   const line=node("div",null,"slot give"),img=node("img"),text=node("span"),acts=node("div",null,"row"),id=a.id+x.episode+x.clip;
+   const mark=(what,said)=>wrap(async()=>{await api("/api/hand",{...ref(x),account:a.id,what});opened.delete(id);await showShare();status(said);});
+   img.loading="lazy";img.alt="";img.src=`/cover/${encodeURIComponent(x.episode)}/${encodeURIComponent(x.clip)}?key=${encodeURIComponent(key)}`;
+   text.append(node("b",x.title.replace(/\s*#\S+/g,"")),node("small",x.work));
+   if(x.banner&&a.place==="tiktok")text.append(node("small","С баннером: собран до появления чистых версий. В TikTok лучше без него","bad"));
+   const top=node("div",null,"open");top.append(img,text);line.append(top);
+   const go=btn(android?.sendTo?"Открыть в "+places[a.place]:"Скопировать текст",opened.has(id)?"quiet":"go"),done=btn("Выложил",opened.has(id)?"go":"quiet"),skip=btn("Не сюда");
+   go.onclick=wrap(async()=>{await copy(x.text);if(android?.sendTo)await onPhone("sendTo",x.episode,x.clip,a.place);opened.add(id);await showShare();status("Текст скопирован, вставь его в описание.");});
+   done.onclick=mark("out",`Отметил: вышел в @${a.name}.`);skip.onclick=mark("skip","Подобрал другой.");
+   acts.append(go,done,skip);line.append(acts);box.append(line);
+  }
+  list.append(box);
+ }
+ const past=$("#share-recent");past.replaceChildren();$("#share-done").hidden=!s.recent.length;
+ for(const x of s.recent){const line=node("div",null,"slot"),text=node("span"),b=btn("Вернуть");text.append(node("b",x.title.replace(/\s*#\S+/g,"")),node("small",`${places[x.place]} · @${x.name} · ${new Date(x.day+"T12:00").toLocaleDateString("ru",{day:"numeric",month:"short"})}`));
+  b.onclick=wrap(async()=>{await api("/api/hand",{...ref(x),account:x.account,what:"undo"});await showShare();status("Отметку снял.");});line.append(text,b);past.append(line);}
+}
+$("#account").onsubmit=wrap(async()=>{
+ const t=$("#acc-theme"),first=!app.settings.accounts.some(a=>a.place==="tiktok");await api("/api/account",{place:$("#acc-place").value,name:$("#acc-name").value,theme:t.value,about:t.value?t.selectedOptions[0].text:""});
+ const tik=$("#acc-place").value==="tiktok";$("#acc-name").value="";await refresh();await showShare();status(tik&&first&&app.banner?"Добавил. Новые ролики буду собирать ещё и без баннера, это немного дольше.":"Аккаунт добавлен.");
+});
 $("#vidiq").onsubmit=wrap(async()=>{
  const key=app.vidiq?"":$("#vidiq-key").value.trim();if(!app.vidiq&&!key)throw Error("Вставь ключ vidIQ.");
  $("#vidiq-go").textContent="Проверяю";

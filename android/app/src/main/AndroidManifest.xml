@@ -18,6 +18,13 @@
     <!-- The hourly check of uploaded clips goes on after a restart of the phone. -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
+    <!-- Clips are handed to these apps by name. -->
+    <queries>
+        <package android:name="com.zhiliaoapp.musically" />
+        <package android:name="com.ss.android.ugc.trill" />
+        <package android:name="com.instagram.android" />
+    </queries>
+
     <application
         android:name=".Studio"
         android:allowBackup="false"

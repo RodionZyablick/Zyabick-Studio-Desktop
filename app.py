@@ -10,7 +10,7 @@ import argparse, hmac, json, math, os, re, secrets, shutil, stat, subprocess, sy
 import asr, autocut, episode, growth, journal, mind, studio, styles, titles, trends, writer, youtube, batch_upload, schedule_release
 from upload_private import selected_channel
 
-VERSION = '1.7.1'
+VERSION = '1.8.0'
 HOME = Path(__file__).resolve().parent
 UI = HOME / 'ui'
 ASSETS = {'/':'index.html','/cat.svg':'cat.svg','/app.js':'app.js','/style.css':'style.css'}
@@ -22,10 +22,10 @@ VIDEO = frozenset('.mp4 .mkv .mov .avi .m4v .webm .ts'.split())
 VOICE = frozenset('.webm .mp4 .m4a .mp3 .wav .ogg .opus .aac'.split())
 PICTURE = frozenset('.png .jpg .jpeg .webp'.split())
 EXT = VIDEO | VOICE | PICTURE | {'.srt','.json'}
-MEDIA = {'Short_Final.mp4':'video/mp4','Short.srt':'application/x-subrip','YouTube.txt':'text/plain; charset=utf-8',
+MEDIA = {'Short_Final.mp4':'video/mp4','Short_Clean.mp4':'video/mp4','Short.srt':'application/x-subrip','YouTube.txt':'text/plain; charset=utf-8',
          'YouTube.json':'application/json'}
 GB = 1024**3
-SETTINGS = {'save':True,'auto':False,'mode':'schedule','times':['12:00','16:00','20:00'],'kids':None,'synthetic':None,'font':studio.CAPS,'opening':'line','headline':True,'limit':8,'energy':'soft','banner':True,'probe':True,'review':False,'goal':growth.GOAL}
+SETTINGS = {'save':True,'auto':False,'mode':'schedule','times':['12:00','16:00','20:00'],'kids':None,'synthetic':None,'font':studio.CAPS,'opening':'line','headline':True,'limit':8,'energy':'soft','banner':True,'probe':True,'review':False,'goal':growth.GOAL,'accounts':[],'each':3}
 MAX_SRT_BYTES = 32*1024**2
 
 def adjacent_srt(video):
@@ -361,7 +361,7 @@ class Desk:
                 opening=self.settings['opening'],top=self.settings['headline'],takes=takes,skip=skip,shown=shown,
                 energy=self.settings['energy'],banner=self.banner if self.settings['banner'] and self.banner.is_file() else None,
                 songs=cut,heard=[x for k,x in self.heard().get(key_,{}).items() if k!=ident],known=self.known(ident,words),scout=scout if self.mind.key else None,marks=self.examples(),
-                info=info,texts=texts,choose=choose,planned=planned,about=about)
+                info=info,texts=texts,choose=choose,planned=planned,about=about,clean=any(a['place']=='tiktok' for a in self.settings['accounts']))
             except autocut.Cancelled:self.stopped(dest,ident)
             finally:self.hear(key_,ident,dest)
             self.unstoppable()
@@ -738,6 +738,62 @@ class Desk:
             self.put(self.root/x['episode']/x['clip'],'queue');known.append(x);moved+=1
         if not moved:raise ValueError('В архиве нет подходящих роликов: остались повторы, скучные или заблокированные тайтлы.')
         return {'moved':moved,'need':need}
+    # Other platforms. The program deals the clips out and opens the right app; the author presses the last button there.
+    def handed(self):
+        try:return [x for x in read_json(self.root/'.handed.json') if isinstance(x,dict) and x.get('place') in growth.PLACES]
+        except (OSError,ValueError,TypeError):return []
+    def share(self):
+        rows=self.board();shut=self.shut();moods={}
+        for x in rows:
+            try:meta=read_json(self.root/x['episode']/x['clip']/'YouTube.json')
+            except (OSError,ValueError):continue
+            x['mood']=titles.mood([studio.Cue(*c) for c in meta.get('lines') or []]);moods[x['mood']]=moods.get(x['mood'],0)+1
+            x.update(text=growth.caption(meta),banner=self.for_place(self.root/x['episode']/x['clip'],'tiktok')[1])
+        handed=self.handed();today=str(datetime.now().astimezone().date())
+        blocked=lambda x:titles._key(x['work']) in shut or (x.get('check') or {}).get('state','ok')!='ok'
+        dealt=growth.deal([x for x in rows if not blocked(x)],self.settings['accounts'],handed,self.settings['each'],today)
+        return {'accounts':[{**a,'clips':dealt[a['id']],'today':sum(x['account']==a['id'] and x['day']==today and not x.get('skip') for x in handed),'all':sum(x['account']==a['id'] and not x.get('skip') for x in handed)} for a in self.settings['accounts']],
+                'each':self.settings['each'],'works':sorted({x['work'] for x in rows if x['work']}),'moods':sorted(moods,key=lambda k:-moods[k]),'recent':[{k:x.get(k) for k in ('account','name','place','episode','clip','title','day')} for x in handed if not x.get('skip')][:-31:-1]}
+    def for_place(self,folder,place):
+        """(file for this platform, whether a banner is on it). TikTok takes a logo over the video for a sign of somebody else's clip."""
+        if place!='tiktok':return 'Short_Final.mp4',False
+        if (folder/episode.CLEAN).is_file():return episode.CLEAN,False
+        row=next((x for x in read_json(folder.parent/'queue.json')['results'] if x['folder']==folder.name),{})
+        return 'Short_Final.mp4',bool(row.get('banner'))
+    def add_account(self,b):
+        """Only a name and a theme are kept: the program never signs in there and never asks for a password."""
+        place,name,theme=b.get('place'),as_str(b.get('name',''),60).strip().lstrip('@'),as_str(b.get('theme',''),300)
+        if place not in growth.PLACES:raise ValueError('Выбери площадку.')
+        if not name:raise ValueError('Напиши имя аккаунта.')
+        if theme.startswith('work:'):theme='work:'+titles._key(theme[5:])
+        elif theme and theme not in {'mood:'+m for m in titles.THEMES}:raise ValueError('Неизвестная тема.')
+        all_=self.settings['accounts']
+        if any((a['place'],a['name'].casefold())==(place,name.casefold()) for a in all_):raise ValueError('Такой аккаунт уже есть.')
+        if len(all_)>=20:raise ValueError('Больше 20 аккаунтов добавить нельзя.')
+        self.set_accounts([*all_,{'id':secrets.token_hex(4),'place':place,'name':name,'theme':theme,'about':as_str(b.get('about',''),300)}])
+    def drop_account(self,b):
+        left=[a for a in self.settings['accounts'] if a['id']!=b.get('id')]
+        if len(left)==len(self.settings['accounts']):raise ValueError('Аккаунт не найден.')
+        self.set_accounts(left)
+    def set_accounts(self,accounts):
+        new={**self.settings,'accounts':accounts};episode.write_json(self.root/'.settings.json',new);self.settings=new
+    def hand(self,b):
+        """The author says what happened to a clip: it is out, it is not for this account, or the mark was a mistake."""
+        what=b.get('what')
+        if what not in ('out','skip','undo'):raise ValueError('Неизвестная отметка.')
+        with self.lock:
+            handed=self.handed();same=lambda x:(x['account'],x['episode'],x['clip'])==(b.get('account'),b.get('episode'),b.get('clip'))
+            if what=='undo':
+                left=[x for x in handed if not same(x)]
+                if len(left)==len(handed):raise ValueError('Такой отметки нет.')
+                return episode.write_json(self.root/'.handed.json',left)
+            account=next((a for a in self.settings['accounts'] if a['id']==b.get('account')),None)
+            if account is None:raise ValueError('Аккаунт не найден.')
+            q=self.clip(b.get('episode'),b.get('clip'));data=read_json(q.parent/'queue.json');row=next(x for x in data['results'] if x['folder']==q.name)
+            if what=='out' and any(x['place']==account['place'] and not x.get('skip') and (x['episode'],x['clip'])==(q.parent.name,q.name) for x in handed):raise ValueError('Этот ролик там уже вышел.')
+            now=datetime.now().astimezone()
+            one={**self.item(q.parent,data,row,{}),'account':account['id'],'name':account['name'],'place':account['place'],'title':read_json(q/'YouTube.json')['title'],'day':str(now.date()),'at':now.isoformat(timespec='seconds'),**({'skip':True} if what=='skip' else {})}
+            episode.write_json(self.root/'.handed.json',[*(x for x in handed if not same(x)),one][-5000:])
     def shut(self):return {k for k,v in self.fates().items() if v['blocked'] and not v['ok']}
     def release(self,b):
         """Send the queue: the clips of all episodes, or only the chosen ones."""
@@ -813,6 +869,9 @@ class Desk:
         if 'daily' in b:
             if type(b['daily'])!=int:raise ValueError('Роликов в день может быть от 1 до 24.')
             new['times']=growth.spread(b['daily'])
+        if 'each' in b:
+            if type(b['each'])!=int or not 1<=b['each']<=10:raise ValueError('На аккаунт может быть от 1 до 10 роликов в день.')
+            new['each']=b['each']
         if 'goal' in b:
             if type(b['goal'])!=int or not 1000<=b['goal']<=10**9:raise ValueError('Цель — от 1000 просмотров в месяц.')
             new['goal']=b['goal']
@@ -1220,6 +1279,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_file(path,{'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.svg':'image/svg+xml'}[path.suffix])
             self.check(query)
             if u.path=='/api/plan':return self.send_json(d.plan())
+            if u.path=='/api/share':return self.send_json(d.share())
             if u.path=='/api/growth':return self.send_json(d.growing())
             match=re.fullmatch(r'/cover/([^/]+)/([^/]+)',u.path)
             if match:return self.send_file(d.cover(d.clip(match[1],match[2])),'image/jpeg')
@@ -1264,7 +1324,7 @@ class Handler(BaseHTTPRequestHandler):
             methods={'/api/process':d.process,'/api/demo':d.demo,'/api/reveal':d.reveal,'/api/edit':d.edit,'/api/connect':d.connect,
                      '/api/upload':d.upload,'/api/schedule':d.schedule,'/api/settings':d.configure,
                      '/api/youtube':d.yt_connect,'/api/youtube/forget':d.yt_disconnect,'/api/publish':d.publish,'/api/retry':d.retry,'/api/speech':d.learn_speech,
-                     '/api/vidiq':d.vidiq,'/api/claude':d.claude,'/api/trends':d.explore,'/api/rewrite':d.rewrite,'/api/stop':d.stop,'/api/remix':d.remix,'/api/banner':d.set_banner,'/api/render':d.render,'/api/mark':d.mark,'/api/stats':d.stats,'/api/gemini':d.gemini,'/api/note':d.note,'/api/shelf':d.shelf,'/api/fill':d.fill,'/api/release':d.release,'/api/complain':d.complain,'/api/report':d.report,'/api/swap':d.swap,'/api/voice':d.voice,'/api/delete':d.delete,'/api/forget-source':d.forget_source,'/api/check':d.check_now}
+                     '/api/vidiq':d.vidiq,'/api/claude':d.claude,'/api/trends':d.explore,'/api/rewrite':d.rewrite,'/api/stop':d.stop,'/api/remix':d.remix,'/api/banner':d.set_banner,'/api/render':d.render,'/api/mark':d.mark,'/api/stats':d.stats,'/api/gemini':d.gemini,'/api/note':d.note,'/api/shelf':d.shelf,'/api/account':d.add_account,'/api/account/forget':d.drop_account,'/api/hand':d.hand,'/api/fill':d.fill,'/api/release':d.release,'/api/complain':d.complain,'/api/report':d.report,'/api/swap':d.swap,'/api/voice':d.voice,'/api/delete':d.delete,'/api/forget-source':d.forget_source,'/api/check':d.check_now}
             if u.path not in methods:raise FileNotFoundError('Действие не найдено.')
             try:done=methods[u.path](b)
             except Exception as e:

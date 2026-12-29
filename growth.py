@@ -64,6 +64,42 @@ def repeats(item, others):
     return None
 
 
+PLACES = {'tiktok': 'TikTok', 'instagram': 'Instagram'}
+
+
+def caption(meta):
+    """The text for TikTok and Reels: the hook and the hashtags, there is no separate title there."""
+    tags = [t for t in re.findall(r'#\w+', meta['title'] + ' ' + meta.get('description', '')) if t.casefold() not in ('#shorts', '#youtube', '#youtubeshorts')]
+    tags = list({t.casefold(): t for t in reversed(tags)}.values())[::-1][:titles.HASHTAGS]
+    return (_plain(meta['title']) + '\n\n' + ' '.join(tags)).strip()
+
+
+def deal(rows, accounts, handed, each, today):
+    """{account id: clips for today}. A moment comes out once on a platform, whatever the number of accounts there.
+
+    handed: what went out or was skipped, {'account', 'place', 'day', 'skip', …item}. An account with a theme takes only its own,
+    and chooses before those that take everything."""
+    result = {a['id']: [] for a in accounts}
+    gone = {p: [x for x in handed if x['place'] == p and not x.get('skip')] for p in PLACES}
+    refused = {(x['account'], x['episode'], x['clip']) for x in handed if x.get('skip')}
+    room = {a['id']: each - sum(x['account'] == a['id'] and x['day'] == today and not x.get('skip') for x in handed) for a in accounts}
+    fits = lambda a, x: not a.get('theme') or a['theme'] in ('work:' + titles._key(x['work']), 'mood:' + (x.get('mood') or ''))
+    pool = order([x for x in rows if x['mark'] != -1])
+    for some in ([a for a in accounts if a.get('theme')], [a for a in accounts if not a.get('theme')]):
+        live = list(some)
+        while live:
+            for a in list(live):
+                known = gone[a['place']]
+                one = next((x for x in pool if fits(a, x) and (a['id'], x['episode'], x['clip']) not in refused
+                            and not any((x['episode'], x['clip']) == (y['episode'], y['clip']) for y in known) and not repeats(x, known)), None) if len(result[a['id']]) < room[a['id']] else None
+                if one is None:
+                    live.remove(a)
+                    continue
+                result[a['id']].append(one)
+                known.append(one)
+    return result
+
+
 SIGNS = {'question': ('с вопросом', lambda t: '?' in t), 'shout': ('с восклицанием', lambda t: '!' in t), 'caps': ('капсом', lambda t: t.upper() == t and t.lower() != t),
          'short': ('до 25 знаков', lambda t: len(t) <= 25), 'part': ('с номером части', lambda t: re.search(r'част[ьи]', t, re.I)), 'emoji': ('с эмодзи', lambda t: re.search('[\U0001F300-\U0001FAFF\u2600-\u27BF]', t))}
 _plain = lambda t: re.sub(r'#\S+', '', t).strip()

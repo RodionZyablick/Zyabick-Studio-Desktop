@@ -75,9 +75,23 @@
 <div class="head"><h1>План</h1><select id="plan-work" aria-label="Аниме" hidden></select></div>
 <div class="week" id="week"></div>
 <div class="amount per-day"><span>Роликов в день</span><div class="numbers-row" id="per-day"></div></div>
+<button type="button" class="quiet to-trends" data-view="share" id="to-share">Раздать в TikTok и Reels</button>
 <div class="choice shelves" id="shelves" role="tablist" aria-label="Полки"></div>
 <div id="plan-actions" class="bulk"></div>
 <div id="plan-list"></div>
+</section>
+<section data-screen="share" hidden>
+<div class="head"><h1>TikTok и Reels</h1><button type="button" class="quiet" data-view="plan">Назад</button></div>
+<p class="fine" id="share-hint"></p>
+<div class="amount per-day" id="each-box"><span>В день на аккаунт</span><div class="numbers-row" id="each"></div></div>
+<div id="share-list"></div>
+<details id="add-account"><summary>Добавить аккаунт</summary><form id="account" class="grid">
+<label class="field">Площадка<select id="acc-place"><option value="tiktok">TikTok</option><option value="instagram">Instagram Reels</option></select></label>
+<label class="field">Имя аккаунта<input id="acc-name" maxlength="60" autocomplete="off" autocapitalize="off" placeholder="zyablick"></label>
+<label class="field wide">Что туда выкладывать<select id="acc-theme"></select></label>
+<p class="fine wide">Пароль не нужен. Имя подскажет, на какой аккаунт переключиться.</p>
+<button class="go wide" data-lock>Добавить</button></form></details>
+<details id="share-done" hidden><summary>Что уже вышло</summary><div id="share-recent"></div></details>
 </section>
 <section data-screen="channel" hidden>
 <div class="head"><h1>Канал</h1></div>

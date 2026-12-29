@@ -269,6 +269,21 @@ public final class MainActivity extends Activity {
         });
     }
 
+    private boolean openIn(Uri file, String[] apps) {
+        for (String app : apps) {
+            Intent send = new Intent(Intent.ACTION_SEND).setType("video/mp4").setPackage(app)
+                    .putExtra(Intent.EXTRA_STREAM, file).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            send.setClipData(ClipData.newRawUri(null, file));
+            try {
+                startActivity(send);
+                return true;
+            } catch (ActivityNotFoundException e) {
+                // The other build of the same app may be there.
+            }
+        }
+        return false;
+    }
+
     private void leaveFullscreen() {
         if (fullscreen == null) return;
         root.removeView(fullscreen);
@@ -312,6 +327,25 @@ public final class MainActivity extends Activity {
         @JavascriptInterface
         public void shareClip(String call, String episode, String clip) {
             share(call, episode, clip, "Short_Final.mp4");
+        }
+
+        /** Open a finished clip right in TikTok or Instagram. The text is in the clipboard: these apps do not take it from others. */
+        @JavascriptInterface
+        public void sendTo(String call, String episode, String clip, String place) {
+            Engine.run(() -> Engine.call("share_file", episode, clip, place), (value, error) -> {
+                if (error == null) {
+                    try {
+                        JSONObject info = new JSONObject(value);
+                        Uri file = FileProvider.getUriForFile(MainActivity.this, getPackageName() + ".files", new File(info.getString("path")));
+                        error = openIn(file, place.equals("tiktok")
+                                ? new String[]{"com.zhiliaoapp.musically", "com.ss.android.ugc.trill"} : new String[]{"com.instagram.android"})
+                                ? null : (place.equals("tiktok") ? "TikTok" : "Instagram") + " не найден на телефоне. Установи его и войди в аккаунт.";
+                    } catch (JSONException | RuntimeException e) {
+                        error = String.valueOf(e.getMessage());
+                    }
+                }
+                reply(call, "true", error);
+            });
         }
 
         @JavascriptInterface

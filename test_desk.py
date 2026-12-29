@@ -6,7 +6,7 @@ from urllib.parse import quote
 from types import SimpleNamespace
 from desktop import NativeDialog
 from app import Desk,Server,byte_range
-import autocut, episode, studio
+import autocut, episode, studio, styles
 
 EP='Episode_20261126_080000_abc123'
 CLIP='Short_01'
@@ -264,13 +264,20 @@ class MediaEndToEnd(unittest.TestCase):
         autocut.run([ff,'-v','error','-f','lavfi','-i','color=c=red:s=1600x400','-frames:v','1',str(picture)])
         self.assertEqual(self.wait(json.loads(self.req('/api/banner',{'file':self.import_('b.jpg',picture.read_bytes())})[2])['job'])['state'],'done');self.assertTrue(self.d.state()['banner']);self.assertEqual(self.req('/banner.png')[2][:4],b'\x89PNG');self.assertEqual(self.req('/banner.png',key=False)[0],403)
         source=Path(__file__).resolve().parent/'demo/source.mp4';out=self.root/'banner'
-        episode.process(source,out,'Демо',srt=source.with_suffix('.srt'),maximum=1,width=360,look='zyablick',energy='soft',banner=self.d.banner,progress=lambda _:None)
+        episode.process(source,out,'Демо',srt=source.with_suffix('.srt'),maximum=1,width=360,look='zyablick',energy='soft',banner=self.d.banner,clean=True,progress=lambda _:None)
         row=json.loads((out/'queue.json').read_text(encoding='utf-8'))['results'][0];self.assertEqual(row['state'],'ready_for_review',row)
-        def red(t):
-            raw=autocut.run([ff,'-v','error','-ss',str(t),'-i',str(out/'Short_01/Short_Final.mp4'),'-frames:v','1','-vf','scale=120:120','-pix_fmt','rgb24','-f','rawvideo','-'])
+        def red(t,name='Short_Final.mp4'):
+            raw=autocut.run([ff,'-v','error','-ss',str(t),'-i',str(out/'Short_01'/name),'-frames:v','1','-vf','scale=120:120','-pix_fmt','rgb24','-f','rawvideo','-'])
             return sum(raw[i]>200 and raw[i+1]<50 and raw[i+2]<50 for i in range(0,len(raw),3))
         at=row['banner']['at'];self.assertGreaterEqual(at,4)
         self.assertGreater(red(at+2.5),red(at-1)+300);self.assertLess(abs(red(at+6)-red(at-1)),300)
+        # For TikTok there is the same clip without the banner, and a voice comes to both.
+        clip=out/'Short_01';self.assertLess(abs(red(at+2.5,episode.CLEAN)-red(at-1)),300);self.assertAlmostEqual(episode.media_check(clip,row['seconds'],360,episode.CLEAN,360*styles.get('zyablick').height//styles.get('zyablick').width),row['seconds'],delta=.05)
+        sound=lambda n:autocut.run([ff,'-v','error','-i',str(clip/n),'-map','0:a','-f','md5','-']);before=sound(episode.CLEAN);self.assertEqual(before,sound('Short_Final.mp4'))
+        autocut.run([ff,'-v','error','-f','lavfi','-i','sine=300:d=4',str(self.root/'say.wav')]);episode.add_voice(clip,self.root/'say.wav')
+        self.assertNotEqual(sound(episode.CLEAN),before);self.assertEqual(sound(episode.CLEAN),sound('Short_Final.mp4'));self.assertLess(abs(red(at+2.5,episode.CLEAN)-red(at-1)),300)
+        episode.drop_voice(clip);self.assertEqual(sound(episode.CLEAN),sound('Short_Final.mp4'));self.assertEqual(self.d.for_place(clip,'tiktok'),(episode.CLEAN,False));self.assertEqual(self.d.for_place(clip,'instagram')[0],'Short_Final.mp4')
+        (clip/episode.CLEAN).unlink();self.assertEqual(self.d.for_place(clip,'tiktok'),('Short_Final.mp4',True))
         self.d.set_banner({});self.assertFalse(self.d.state()['banner'])
     @unittest.skipUnless(os.getenv('ZYABICK_TEST_FIXTURE'),'Set ZYABICK_TEST_FIXTURE to a local fixture folder')
     def test_again_with_other_moments(self):
