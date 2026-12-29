@@ -304,7 +304,7 @@ function settings(){
  $("#energy").value=app.settings.energy;if(document.activeElement!==make.elements.limit)make.elements.limit.value=app.settings.limit;
  const picture=$("#banner-view");picture.hidden=$("#banner-drop").hidden=$("#banner-row").hidden=!app.banner;$("#banner-on").checked=app.settings.banner;$("#banner-pick").textContent=app.banner?"Заменить":"Выбрать картинку";
  if(app.banner&&picture.dataset.at!==String(app.banner)){picture.dataset.at=app.banner;picture.src=`/banner.png?key=${encodeURIComponent(key)}&at=${app.banner}`;}
- $("#banner-note").textContent=app.banner?"Появится один раз на 5 секунд, где меньше всего мешает. За чужую рекламу отметь в Studio «Платное продвижение».":"Например, ссылка на твой Telegram. Место и момент программа найдёт сама.";
+ $("#banner-note").textContent=app.banner?"Появится один раз на 5 секунд, где меньше всего мешает. Только для своего: за чужую рекламу YouTube может удалить ролик.":"Например, ссылка на твой Telegram. Место и момент программа найдёт сама.";
  $("#claude-note").textContent=app.writer?"Подключены. Claude Haiku 5.5 пишет заголовки, описание и теги под каждую сцену.":"Claude придумает заголовки, описание и теги под каждую сцену. Без ключа тексты собираются по шаблонам.";
  $("#claude-steps").hidden=$("#claude-field").hidden=app.writer;$("#claude-go").textContent=app.writer?"Отключить":"Подключить";$("#claude-go").className=app.writer?"quiet":"go";
  $("#vidiq-note").textContent=app.vidiq?"Подключён. Один поиск по тайтлу стоит до 15 кредитов и хранится сутки.":"Добавит к тегам частоту поиска и конкуренцию, а к трендам — самые быстрые Shorts.";
