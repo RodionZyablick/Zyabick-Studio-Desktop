@@ -1,20 +1,28 @@
 package com.zyabick.studio;
 
+import android.app.ActivityManager;
+import android.app.ApplicationExitInfo;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.MediaStore;
+import android.util.Log;
 
 import com.chaquo.python.PyException;
 import com.chaquo.python.PyObject;
 import com.chaquo.python.Python;
 import com.chaquo.python.android.AndroidPlatform;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
 
 import java.io.File;
 import java.io.IOException;
@@ -132,6 +140,42 @@ final class Engine {
                 values.clear();
                 values.put(MediaStore.Video.Media.IS_PENDING, 0);
                 resolver.update(target, values, null, null);
+            } catch (IOException | RuntimeException e) {
+                resolver.delete(target, null, null);
+                throw e;
+            }
+        }
+
+        /** For the diary: what the program runs on. */
+        public String device() {
+            return Build.MANUFACTURER + " " + Build.MODEL + ", Android " + Build.VERSION.RELEASE + ", " + Runtime.getRuntime().availableProcessors() + " ядер";
+        }
+
+        /** How the last processes of the app ended, as JSON: the only way to learn that the system has killed a montage. */
+        public String exits() {
+            JSONArray found = new JSONArray();
+            if (Build.VERSION.SDK_INT < 30) return found.toString();
+            try {
+                for (ApplicationExitInfo x : app.getSystemService(ActivityManager.class).getHistoricalProcessExitReasons(null, 0, 8))
+                    found.put(new JSONObject().put("at", x.getTimestamp()).put("reason", x.getReason()).put("importance", x.getImportance())
+                            .put("rss_mb", x.getRss() / 1024).put("text", String.valueOf(x.getDescription())));
+            } catch (JSONException | RuntimeException e) {
+                Log.w("Zyabick", "No exit reasons", e);
+            }
+            return found.toString();
+        }
+
+        /** Puts a text file into Download/ShiroCut, where any app can attach it. */
+        public void saveText(String path, String name) throws IOException {
+            ContentValues values = new ContentValues();
+            values.put(MediaStore.Downloads.DISPLAY_NAME, name);
+            values.put(MediaStore.Downloads.MIME_TYPE, "text/plain");
+            values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/ShiroCut");
+            ContentResolver resolver = app.getContentResolver();
+            Uri target = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+            if (target == null) throw new IOException("Папка «Загрузки» недоступна.");
+            try (OutputStream out = resolver.openOutputStream(target)) {
+                Files.copy(new File(path).toPath(), out);
             } catch (IOException | RuntimeException e) {
                 resolver.delete(target, null, null);
                 throw e;

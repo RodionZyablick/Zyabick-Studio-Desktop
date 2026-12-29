@@ -7,9 +7,10 @@ from datetime import datetime, timedelta
 from importlib.util import find_spec
 import argparse, hmac, json, os, re, secrets, shutil, stat, subprocess, sys, threading, time, webbrowser
 
-import asr, autocut, episode, mind, studio, styles, titles, trends, writer, youtube, batch_upload, schedule_release
+import asr, autocut, episode, journal, mind, studio, styles, titles, trends, writer, youtube, batch_upload, schedule_release
 from upload_private import selected_channel
 
+VERSION = '1.6.0'
 HOME = Path(__file__).resolve().parent
 UI = HOME / 'ui'
 ASSETS = {'/':'index.html','/cat.svg':'cat.svg','/app.js':'app.js','/style.css':'style.css'}
@@ -88,12 +89,17 @@ class Desk:
         self.writer=writer.Writer(self.root)
         self.mind=mind.Mind(self.root)
         self.unfinished=''
+        self.journal=journal.Journal(self.root)
         self.speech=asr.Speech(self.root/'.speech')
         self.settings=dict(SETTINGS)
         try:self.settings.update({k:v for k,v in read_json(self.root/'.settings.json').items() if k in SETTINGS})
         except (OSError,ValueError,AttributeError):pass
+        self.journal.add('start',version=VERSION,device=self.device())
         self.recover()
 
+    def device(self):
+        import platform
+        return f'{platform.system()} {platform.release()}'
     def recover(self):
         # Only our import copies; never touch original files.
         for p in self.inbox.iterdir():
@@ -114,7 +120,9 @@ class Desk:
                         else:row.update(state='failed',reason='Программа была закрыта во время монтажа. Запусти обработку ещё раз.')
                         changed=True
                 if any(r['state']=='planned' for r in data['results']) and not data.get('choosing') and self.source_of(p.parent):self.unfinished=max(self.unfinished,p.parent.name)
-                if changed:episode.write_json(p,data)
+                if changed:
+                    episode.write_json(p,data)
+                    self.journal.add('killed',text='Программа закрылась во время рендера.',episode=p.parent.name,clips=[x['folder'] for x in data['results'] if x.get('tries')])
             except (OSError,ValueError,KeyError,TypeError):
                 continue
 
@@ -155,10 +163,10 @@ class Desk:
         for r in info['results']:
             try:q=self.clip(name,r['folder'],ready=False)
             except ValueError:continue
-            for filename,key in [('YouTube.json','meta'),('upload-receipt.json','upload'),('publish-receipt.json','schedule'),('saved.json','saved'),('check.json','check')]:
+            for filename,key in [('YouTube.json','meta'),('upload-receipt.json','upload'),('publish-receipt.json','schedule'),('saved.json','saved'),('check.json','check'),('complaint.json','complaint')]:
                 fp=q/filename
                 if fp.is_file() and fp.resolve().parent==q:r[key]=read_json(fp)
-            r['mark']=marks.get(f'{name}/{r["folder"]}',{}).get('mark',0)
+            r['mark']={1:1,-1:-1}.get(marks.get(f'{name}/{r["folder"]}',{}).get('mark'),0)
             r['pending']=(q/'upload-pending.json').exists()
             if 'meta' in r:r['warnings']=titles.warnings(r['meta'])
             r['previous']='previous' in r and (p/(r['folder']+'.old')).is_dir()
@@ -201,15 +209,20 @@ class Desk:
             self.jobs[jid]={'state':'running','message':label}
             self.active=jid
             autocut.allow()
+        stages=journal.Stages();began=time.monotonic()
         def update(s):
+            stages.see(s)
             with self.lock:self.jobs[jid]={'state':'running','message':str(s)}
         def work():
             done=False
             try:
                 result=fn(update)
                 final={'state':'done','message':'Готово','result':result}
+                self.wrote(label,result,round(time.monotonic()-began,1),stages.done())
                 done=True
             except Exception as e:
+                if isinstance(e,autocut.Cancelled):self.journal.add('stopped',job=label,stages=stages.done())
+                else:self.journal.error(label,e,stages=stages.done())
                 final={'state':'failed','message':public_error(e),**({'stopped':True} if isinstance(e,autocut.Cancelled) else {})}
             finally:
                 for item in cleanup:
@@ -227,6 +240,45 @@ class Desk:
         threading.Thread(target=work,daemon=True).start()
         return jid
 
+    def wrote(self,label,result,seconds,stages):
+        """A line of the diary about a finished job; a montage is described in detail."""
+        result=result if isinstance(result,dict) else {}
+        try:data=read_json(self.root/result['episode']/'queue.json') if result.get('episode') and ('count' in result or 'planned' in result) else None
+        except (OSError,ValueError):data=None
+        if data is None:return self.journal.add('job',job=label,seconds=seconds,stages=stages,notice=result.get('notice'))
+        rows=data['results']
+        self.journal.add('montage',job=label,seconds=seconds,stages=stages,notice=result.get('notice'),episode=result['episode'],work=data.get('title'),file=data.get('source'),length=data.get('source_seconds'),
+            wanted=data.get('wanted'),clips=result.get('count',0),planned=result.get('planned'),songs=data.get('songs'),
+            failed=[[x['folder'],x.get('reason')] for x in rows if x['state'] in ('failed','needs_subtitles')],
+            picked=[[x['folder'],round(x['window']['score'],1),x.get('source_spans')] for x in rows if x.get('window')])
+    def told(self,action,b,error=None):
+        """Every button of the interface goes through here."""
+        if error is not None:self.journal.error(action,error,asked=b)
+        elif action not in ('/api/mark','/api/edit','/api/delete','/api/complain','/api/note','/api/report'):self.journal.add('action',action=action,asked=b)
+    def note(self,b):
+        """An error of the page itself."""
+        self.journal.add('error',where='интерфейс',type='JavaScript',text=as_str(b.get('text',''),3000))
+    def complain(self,b):
+        """What is wrong with a clip, in the words of the author. A dull one also teaches the choice."""
+        q=self.clip(b.get('episode'),b.get('clip'));reasons=b.get('reasons');text=as_str(b.get('text',''),1000)
+        if not isinstance(reasons,list) or any(x not in journal.REASONS for x in reasons) or not (reasons or text):raise ValueError('Отметь, что не так, или напиши словами.')
+        data=read_json(q.parent/'queue.json');row=next(x for x in data['results'] if x['folder']==q.name)
+        episode.write_json(q/'complaint.json',{'reasons':reasons,'text':text})
+        self.journal.add('complaint',episode=q.parent.name,clip=q.name,work=data.get('title'),reasons=reasons,text=text,spans=row.get('source_spans'),songs=data.get('songs'),
+            features=row.get('features'),sounds=row.get('sounds'),window=row.get('window'),title=read_json(q/'YouTube.json').get('title'))
+        if 'boring' in reasons:self.mark({**b,'mark':-1})
+    def report(self,b):
+        """The file for a developer. Returns its name."""
+        text=journal.report(self.journal,self.root,self.about(),as_str(b.get('note',''),3000))
+        folder=self.root/'.report';folder.mkdir(exist_ok=True)
+        for p in folder.iterdir():p.unlink(missing_ok=True)
+        path=folder/f'ShiroCut-report-{datetime.now():%Y-%m-%d-%H%M}.txt'
+        path.write_text(text,encoding='utf-8')
+        return {'name':path.name,'bytes':path.stat().st_size}
+    def about(self):
+        import sounds
+        return {'version':VERSION,'device':self.device(),'settings':self.settings,'speech':self.speech.ready(),'sounds':sounds.ready(),'gemini':self.mind.model if self.mind.key else '','claude':bool(self.writer.key),'vidiq':bool(self.trends.key),
+                'channel':bool(self.account.channel),'free_gb':round(shutil.disk_usage(self.root).free/GB,1)}
     def given(self,obj,key,optional=False,allow=None):
         name=as_str(obj.get(key,''),50)
         if optional and not name:return '',None
@@ -340,6 +392,10 @@ class Desk:
         if not planned:raise ValueError('Здесь уже нечего монтировать.')
         source=self.source_of(dest)
         if source is None:raise ValueError('Исходника этой серии уже нет. Собери её заново.')
+        if clips is not None:
+            # Only a tick that the author has changed says something: the rest is the program's own choice.
+            for row in data['results']:
+                if row['state']=='planned' and (row['folder'] in clips)!=(row.get('rank',0)<=data.get('wanted',0)):self.remember_mark(dest.name,row,.5 if row['folder'] in clips else -.5,' '.join(row.get('lines') or []))
         def run(report):
             report=self.stoppable(report)
             found=self.look_around(data['title'],report)
@@ -381,12 +437,15 @@ class Desk:
     def mark(self,b):
         q=self.clip(b.get('episode'),b.get('clip'));value=b.get('mark')
         if value not in (1,0,-1):raise ValueError('Неизвестная оценка.')
+        self.journal.add('mark',episode=q.parent.name,clip=q.name,mark=value)
         with self.lock:
-            known=self.taste();name=f'{q.parent.name}/{q.name}';known['marks'].pop(name,None)
-            if value:
-                row=next(r for r in read_json(q.parent/'queue.json')['results'] if r['folder']==q.name)
-                lines=read_json(q/'YouTube.json').get('lines') or []
-                known['marks'][name]={'mark':value,'features':row.get('features'),'text':' '.join(x[2] for x in lines[:4])[:200]}
+            row=next(r for r in read_json(q.parent/'queue.json')['results'] if r['folder']==q.name)
+            self.remember_mark(q.parent.name,row,value,' '.join(x[2] for x in (read_json(q/'YouTube.json').get('lines') or [])[:4]))
+    def remember_mark(self,ep,row,value,text=''):
+        with self.lock:
+            known=self.taste();name=f'{ep}/{row["folder"]}';known['marks'].pop(name,None)
+            if value and row.get('features'):
+                known['marks'][name]={'mark':value,'features':row['features'],'text':text[:200]}
                 known['marks']=dict(list(known['marks'].items())[-200:])
             episode.write_json(self.root/'.taste.json',known)
     def stats(self,b):
@@ -516,6 +575,9 @@ class Desk:
                 except (OSError,ValueError,KeyError):pass
             if times:episode.write_json(self.root/'.taken.json',[*self.taken(),*times][-300:])
             data=read_json(dest/'queue.json')
+            lost=[x for x in data['results'] if b.get('clip') is None or x['folder']==b['clip']]
+            self.journal.add('delete',episode=dest.name,clip=b.get('clip'),work=data.get('title'),clips=[[x['folder'],x.get('source_spans'),x.get('features')] for x in lost])
+            if b.get('clip') is not None and not any((gone[0]/f).exists() for f in ('upload-receipt.json','saved.json')) and f'{dest.name}/{b["clip"]}' not in self.taste()['marks']:self.remember_mark(dest.name,lost[0],-.5)
             data['results']=[] if b.get('clip') is None else [r for r in data['results'] if r['folder']!=b['clip']]
             if data['results']:
                 episode.write_json(dest/'queue.json',data)
@@ -837,6 +899,7 @@ class Desk:
         tags=list(dict.fromkeys(as_str(x,80) for x in tags))
         if any(not x for x in tags) or sum(len(x)+3 for x in tags)>450:raise ValueError('Слишком много тегов.')
         m=read_json(q/'YouTube.json')
+        self.journal.add('edit',episode=q.parent.name,clip=q.name,work=m.get('work'),written_by=m.get('written_by'),before={k:m.get(k) for k in ('title','description','tags')},after={'title':title,'description':description,'tags':tags})
         m.update(title=title,description=description,tags=tags)
         episode.write_json(q/'YouTube.json',m)
         (q/'YouTube.txt').write_text(f"{title}\n\n{description}\n\n"+', '.join(tags),encoding='utf-8')
@@ -967,6 +1030,11 @@ class Handler(BaseHTTPRequestHandler):
                 path=UI/ASSETS[u.path]
                 return self.send_file(path,{'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.svg':'image/svg+xml'}[path.suffix])
             self.check(query)
+            if u.path=='/api/digest':return self.send_json({**journal.digest(d.journal.read()),'reasons_all':journal.REASONS,'version':VERSION})
+            if u.path=='/report':
+                path=next(iter(sorted((d.root/'.report').glob('ShiroCut-report-*.txt'))),None)
+                if path is None:raise FileNotFoundError('Сначала собери отчёт.')
+                return self.send_file(path,'text/plain; charset=utf-8')
             if u.path=='/api/guess':
                 name=as_str(query.get('name',[''])[0],300);season,part=titles.numbers(name)
                 return self.send_json({'title':titles.find(name)['name'] if name else '','season':season,'episode':part})
@@ -1003,9 +1071,14 @@ class Handler(BaseHTTPRequestHandler):
             methods={'/api/process':d.process,'/api/demo':d.demo,'/api/reveal':d.reveal,'/api/edit':d.edit,'/api/connect':d.connect,
                      '/api/upload':d.upload,'/api/schedule':d.schedule,'/api/settings':d.configure,
                      '/api/youtube':d.yt_connect,'/api/youtube/forget':d.yt_disconnect,'/api/publish':d.publish,'/api/retry':d.retry,'/api/speech':d.learn_speech,
-                     '/api/vidiq':d.vidiq,'/api/claude':d.claude,'/api/trends':d.explore,'/api/rewrite':d.rewrite,'/api/stop':d.stop,'/api/remix':d.remix,'/api/banner':d.set_banner,'/api/render':d.render,'/api/mark':d.mark,'/api/stats':d.stats,'/api/gemini':d.gemini,'/api/swap':d.swap,'/api/voice':d.voice,'/api/delete':d.delete,'/api/forget-source':d.forget_source,'/api/check':d.check_now}
+                     '/api/vidiq':d.vidiq,'/api/claude':d.claude,'/api/trends':d.explore,'/api/rewrite':d.rewrite,'/api/stop':d.stop,'/api/remix':d.remix,'/api/banner':d.set_banner,'/api/render':d.render,'/api/mark':d.mark,'/api/stats':d.stats,'/api/gemini':d.gemini,'/api/note':d.note,'/api/complain':d.complain,'/api/report':d.report,'/api/swap':d.swap,'/api/voice':d.voice,'/api/delete':d.delete,'/api/forget-source':d.forget_source,'/api/check':d.check_now}
             if u.path not in methods:raise FileNotFoundError('Действие не найдено.')
-            return self.send_json({'job':methods[u.path](b)})
+            try:done=methods[u.path](b)
+            except Exception as e:
+                d.told(u.path,b,e)
+                raise
+            d.told(u.path,b)
+            return self.send_json({'job':done})
         except (BrokenPipeError,ConnectionResetError):pass
         except Exception as e:self.send_json({'error':public_error(e)},403 if isinstance(e,PermissionError) else 400)
 

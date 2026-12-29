@@ -56,6 +56,26 @@ class AndroidHostTests(unittest.TestCase):
         self.assertEqual(self.desk.inputs[picked['id']][0].read_bytes(), b'video' * 100)
         self.assertEqual(self.host.calls[-1], ('copyProgress', 100))
 
+    def test_the_diary_learns_how_the_last_run_ended(self):
+        (self.root / 'crash-seen.txt').write_text('java.lang.Error: x', encoding='utf-8')
+        self.host.exits = lambda: json.dumps([
+            {'at': 3, 'reason': 3, 'importance': 125, 'rss_mb': 900, 'text': 'low memory'},
+            {'at': 2, 'reason': 3, 'importance': 400, 'rss_mb': 90, 'text': 'cached'},
+            {'at': 1, 'reason': 10, 'importance': 100, 'rss_mb': 90, 'text': 'user'}])
+        self.desk.look_back(self.root)
+        self.desk.look_back(self.root)
+        rows = [r for r in self.desk.journal.read() if r['k'] in ('crash', 'killed', 'exit')]
+        self.assertEqual([(r['k'], r.get('at')) for r in rows], [('crash', None), ('exit', 1), ('exit', 2), ('killed', 3)])
+        self.assertEqual(rows[-1]['why'], 'мало памяти')
+        self.assertFalse((self.root / 'crash-seen.txt').exists())
+
+    def test_report_goes_to_downloads(self):
+        name = self.desk.report({'note': 'проверка'})['name']
+        with patch.object(android_main, '_server', type('S', (), {'desk': self.desk})):
+            self.assertEqual(json.loads(android_main.save_report()), name)
+        self.assertEqual(self.host.calls[-1][0], 'saveText')
+        self.assertEqual(self.host.calls[-1][2], name)
+
     def test_name_without_extension_and_unknown_size(self):
         picked = self.pick('1000012345', 'video/x-matroska', size=-1)
         self.assertEqual(self.desk.inputs[picked['id']][0].suffix, '.mkv')

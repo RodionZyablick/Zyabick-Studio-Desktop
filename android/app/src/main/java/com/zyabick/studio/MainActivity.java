@@ -315,6 +315,11 @@ public final class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void saveReport(String call) {
+            Engine.run(() -> Engine.call("save_report"), (value, error) -> reply(call, value, error));
+        }
+
+        @JavascriptInterface
         public boolean backgroundAllowed() {
             return unlimited();
         }

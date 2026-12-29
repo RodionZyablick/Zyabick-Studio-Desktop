@@ -7,7 +7,7 @@ from pathlib import Path
 import os, re, shutil, subprocess, sys, time
 
 HOME = Path(__file__).resolve().parent.parent
-QUICK = ['test_pipeline', 'test_highlights', 'test_recovery', 'test_youtube', 'test_trends', 'test_writer', 'test_mind', 'test_asr', 'test_desktop',
+QUICK = ['test_pipeline', 'test_highlights', 'test_recovery', 'test_youtube', 'test_trends', 'test_writer', 'test_mind', 'test_journal', 'test_asr', 'test_desktop',
          'test_desk.DeskTests', 'test_style.Captions', 'test_style.Texts', 'test_style.Timing']
 
 

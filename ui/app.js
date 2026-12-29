@@ -12,13 +12,18 @@ if(android)window.zyabickAndroid={
  reply(id,ok,value){const c=androidCalls.get(id);androidCalls.delete(id);if(c)ok?c.resolve(value):c.reject(Error(value));},
  progress(text){working(text);}
 };
+// An error of the page goes to the diary: nobody sees a console on a phone.
+let noted=0;
+function note(text){if(noted++<20)fetch("/api/note",{method:"POST",headers:{"X-Zyabick-Key":key,"Content-Type":"application/json"},body:JSON.stringify({text:String(text).slice(0,3000)})}).catch(()=>{});}
+addEventListener("error",e=>{if(e.message)note(e.message+"\n"+(e.error?.stack||""));});
+addEventListener("unhandledrejection",e=>note(e.reason?.stack||e.reason));
 const uploader=$("#video"),srtInput=$("#srt"),sidecar=$("#sidecar"),stage=$("#pick"),make=$("#make");
 
 function node(tag,text,cls){const n=document.createElement(tag);if(text!=null)n.textContent=text;if(cls)n.className=cls;return n;}
 function view(name){
  document.querySelectorAll("[data-screen]").forEach(el=>el.hidden=el.dataset.screen!==name);
  document.querySelectorAll("[data-view]").forEach(el=>el.setAttribute("aria-pressed",String(el.dataset.view===(name==="trends"?"channel":name))));
- scrollTo(0,0);
+ scrollTo(0,0);if(name==="more")numbers();
 }
 document.querySelectorAll("[data-view]").forEach(el=>el.onclick=()=>view(el.dataset.view));
 $("#to-create").onclick=()=>view("create");
@@ -38,10 +43,21 @@ setInterval(()=>{if(!document.hidden)light();},700);
 function working(text){
  const percent=/(\d+)%/.exec(text),meter=$("#meter");
  stage.classList.add("work");meter.hidden=false;meter.classList.toggle("exact",!!percent);meter.firstElementChild.style.width=percent?percent[1]+"%":"";
+ left(text);
  caption(text.replace(/[…:·]/g," ").replace(/\s+/g," ").trim());
  $("#notification").textContent="";$("#progress").textContent=$("[data-screen=create]").hidden?text:"";toast();
 }
-function rest(){stage.classList.remove("work");$("#meter").hidden=true;$("#progress").textContent="";toast();source();}
+// «Сцена 3 из 8 · 40%»: how long the rest will take, judged by what is done.
+let pace=null;
+function left(text){
+ const m=/^Сцена (\d+) из (\d+)(?:.*?(\d+)%)?/.exec(text),n=$("#work-note");
+ if(!m){pace=null;n.textContent=android?"Можно свернуть программу, о готовности придёт уведомление.":"";n.hidden=!n.textContent;return;}
+ const done=(+m[1]-1+(+m[3]||0)/100)/+m[2],now=Date.now();
+ if(!pace||done<pace.last)pace={at:now,from:done,last:done};pace.last=done;
+ const part=done-pace.from,minutes=part>.02?(now-pace.at)/part*(1-done)/60000:0;
+ n.hidden=false;n.textContent=(minutes?"Осталось примерно "+(minutes<1.5?"минуту":count(Math.round(minutes),"минуту","минуты","минут"))+". ":"")+(android?"Можно свернуть программу, о готовности придёт уведомление.":"");
+}
+function rest(){pace=null;$("#work-note").hidden=true;stage.classList.remove("work");$("#meter").hidden=true;$("#progress").textContent="";toast();source();}
 
 async function api(url,body,headers={}){
  const h={"X-Zyabick-Key":key,...headers};
@@ -168,8 +184,26 @@ function choice(root,rows){
  }
 }
 async function goOn(){unsaved();view("create");finished(await waitJob((await api("/api/render",{episode:selected})).job));}
+const strong=r=>!!r.rank&&queueData.results.length>4&&r.rank<=Math.ceil(queueData.results.length/4);
+let shownKind="all";
+function filters(kinds,cards){
+ const root=$("#filters");root.replaceChildren();root.hidden=cards.length<5;if(root.hidden||!kinds[shownKind]||!cards.some(c=>kinds[shownKind][1](c.r)))shownKind="all";
+ const apply=()=>{cards.forEach(c=>c.card.hidden=!kinds[shownKind][1](c.r));[...root.children].forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.kind===shownKind)));};
+ for(const [k,[name,test]] of Object.entries(kinds)){const n=cards.filter(c=>test(c.r)).length;if(!n||k!=="all"&&n===cards.length)continue;const b=node("button",`${name} ${n}`);b.type="button";b.dataset.kind=k;b.onclick=()=>{shownKind=k;apply();};root.append(b);}
+ if(root.children.length<2)root.hidden=true;
+ apply();
+}
+// What is wrong, in one or two touches. It goes to the diary; a dull moment also teaches the choice.
+const troubles={opening:"Опенинг",boring:"Скучно",join:"Видна склейка",cut:"Рвёт фразу",start:"Слабое начало",subs:"Субтитры",text:"Название, описание",anime:"Не то аниме",sound:"Звук",picture:"Картинка"};
+function complaint(r){
+ const box=node("div",null,"trouble"),chips=node("div",null,"filters"),text=node("textarea"),send=btn("Записать"),chosen=new Set(r.complaint?.reasons||[]);box.hidden=true;
+ for(const [k,name] of Object.entries(troubles)){const b=node("button",name);b.type="button";b.setAttribute("aria-pressed",String(chosen.has(k)));b.onclick=()=>{chosen.has(k)?chosen.delete(k):chosen.add(k);b.setAttribute("aria-pressed",String(chosen.has(k)));};chips.append(b);}
+ text.maxLength=1000;text.placeholder="Своими словами, если хочешь";text.value=r.complaint?.text||"";text.setAttribute("aria-label","Что не так");
+ send.onclick=wrap(async()=>{unsaved();await api("/api/complain",{episode:selected,clip:r.folder,reasons:[...chosen],text:text.value.trim()});await showQueue();status("Записал. Попадёт в отчёт на вкладке «Ещё».");});
+ box.append(chips,text,send);return box;
+}
 async function showQueue(){
- const root=$("#clips");root.replaceChildren();$("#empty").hidden=!!selected;$("#bulk").hidden=$("#space").hidden=true;
+ const root=$("#clips");root.replaceChildren();$("#empty").hidden=!!selected;$("#bulk").hidden=$("#space").hidden=$("#filters").hidden=true;
  if(!selected)return;
  queueData=await api("/api/queue?episode="+encodeURIComponent(selected));
  const planned=queueData.results.filter(r=>r.state==="planned");
@@ -182,43 +216,49 @@ async function showQueue(){
  const all=$("#publish-all");all.hidden=!live||!fresh.length;all.textContent="Опубликовать "+clips(fresh.length);publish(fresh.map(r=>r.folder),all);
  $("#bulk-note").textContent=!live?"Это демо, на канал оно не отправляется.":fresh.length?"Выйдут "+plan()+".":"Все ролики этой серии уже на YouTube.";
  const unsavedClips=ready.filter(r=>!r.saved);$("#reveal").hidden=!!android&&!unsavedClips.length;$("#reveal").textContent=android?"Сохранить в галерею":"Открыть папку";
+ const kinds={all:["Все",()=>true],fresh:["Не выложены",r=>!r.upload],strong:["Сильные",strong],liked:["🔥",r=>r.mark===1],trouble:["С проблемой",r=>r.reason||r.check&&r.check.state!=="ok"||r.warnings?.length||r.complaint]},cards=[];
  for(const r of queueData.results.filter(r=>r.state!=="planned")){
   const card=node("article",null,queueData.look==="zyablick"?"clip square":"clip");root.append(card);
   if(!r.meta||r.reason){card.append(node("h3",r.folder.replace("Short_0","Ролик ").replace("Short_","Ролик ")),node("p",r.reason||(r.state==="rendering"?"Собирается":"Не готов"),r.reason?"warning":"state"));const x=btn("Убрать");x.onclick=wrap(async()=>{unsaved();await api("/api/delete",{episode:selected,clip:r.folder});await refresh();await showQueue();});const line=node("div",null,"row");line.append(x);card.append(line);continue;}
   const video=node("video");video.controls=true;video.preload="metadata";video.playsInline=true;video.dataset.src=media("Short_Final.mp4",r.folder)+"#t=0.1";near.observe(video);
   const h=node("h3",r.meta.title),state=node("p",r.pending?"Загрузка прервалась в конце. Проверь ролик в Studio.":r.schedule?"Выйдет "+when(r.schedule.publish_at):r.upload?(r.upload.privacy==="public"?"Опубликован":"На канале, приватно"):r.saved?"В галерее":"Готов",r.upload?"state good":r.pending?"warning":"state");
-  card.append(video,h,state);if(r.source_spans)card.append(node("p",pieces(r.source_spans),"state"));
+  card.append(video,h,state);
   if(r.check){if(r.check.state!=="ok")card.append(node("p",r.check.text,"warning"));else if(r.schedule)state.textContent+=`. Блокировок нет, проверено ${when(r.check.at)}`;}
   for(const w of r.warnings||[])card.append(node("p",w,"warning"));
   if(r.why)card.append(node("p",r.why,"state"));
-  if(r.sounds?.length)card.append(node("p","Слышно: "+r.sounds.join(", "),"state"));
-  if(r.rank&&r.rank<=Math.ceil(queueData.results.length/4)&&queueData.results.length>4)state.textContent+=" · сильный момент";
+  if(strong(r))state.textContent+=" · сильный момент";
+  const sent=!!(r.upload||r.pending);
+  if(live&&r.features){
+   const bar=node("div",null,"react"),panel=complaint(r),marks=[[1,"🔥 Огонь"],[-1,"😴 Скучно"]].map(([v,text])=>{const b=btn(text);b.setAttribute("aria-pressed",String(r.mark===v));
+    b.onclick=wrap(async()=>{const now=r.mark===v?0:v;await api("/api/mark",{episode:selected,clip:r.folder,mark:now});r.mark=now;marks.forEach(([x,o])=>o.setAttribute("aria-pressed",String(now===x)));status(now?"Запомнил. Учту при следующем монтаже.":"Оценка снята.");});return [v,b];});
+   const wrong=btn("Что не так?");wrong.setAttribute("aria-pressed",String(!!r.complaint));wrong.setAttribute("aria-expanded","false");wrong.onclick=()=>{panel.hidden=!panel.hidden;wrong.setAttribute("aria-expanded",String(!panel.hidden));};
+   bar.append(...marks.map(x=>x[1]),wrong);card.append(bar,panel);
+  }
   const row=node("div",null,"row");card.append(row);
-  if(live&&!r.upload&&!r.pending){const p=btn("Опубликовать","go");publish([r.folder],p);row.append(p);}
+  if(live&&!sent){const p=btn("Опубликовать","go");publish([r.folder],p);row.append(p);}
   if(r.pending){const again=btn("В Studio его нет, повторить");again.onclick=wrap(async()=>{await api("/api/retry",{episode:selected,clip:r.folder});await showQueue();});row.append(again);}
   if(android){
    if(!r.saved){const s=btn("В галерею");s.onclick=wrap(async()=>{await onPhone("saveClip",selected,r.folder);await showQueue();status("Сохранено в Movies/ShiroCut.");});row.append(s);}
    const s=btn("Поделиться");s.onclick=wrap(()=>onPhone("shareClip",selected,r.folder));row.append(s);
   }
-  if(!r.upload&&!r.pending){
-   if(queueData.remix){const v=btn("Другой вариант");v.onclick=wrap(async()=>{unsaved();const x=await waitJob((await api("/api/remix",{episode:selected,clip:r.folder})).job);status(x.notice||"Готов другой вариант. Прежний можно вернуть.",!!x.notice);});row.append(v);}
-   if(r.previous){const v=btn("Вернуть прежний");v.onclick=wrap(async()=>{unsaved();await api("/api/swap",{episode:selected,clip:r.folder});await showQueue();});row.append(v);}
+  const extra=node("details"),tools=node("div",null,"row"),facts=node("div",null,"facts");extra.append(node("summary","Ещё действия"),facts);
+  if(r.sounds?.length)facts.append(node("p","Слышно: "+r.sounds.join(", "),"state"));
+  if(r.source_spans)facts.append(node("p",pieces(r.source_spans),"state"));
+  if(!sent){
+   if(queueData.remix){const v=btn("Другой вариант");v.onclick=wrap(async()=>{unsaved();const x=await waitJob((await api("/api/remix",{episode:selected,clip:r.folder})).job);status(x.notice||"Готов другой вариант. Прежний можно вернуть.",!!x.notice);});tools.append(v);}
+   if(r.previous){const v=btn("Вернуть прежний");v.onclick=wrap(async()=>{unsaved();await api("/api/swap",{episode:selected,clip:r.folder});await showQueue();});tools.append(v);}
   }
-  if(live&&r.features){
-   const pair=node("div",null,"row"),marks=[[1,"🔥 Огонь"],[-1,"😴 Скучно"]].map(([v,text])=>{const b=btn(text);b.setAttribute("aria-pressed",String(r.mark===v));b.classList.toggle("marked",r.mark===v);
-    b.onclick=wrap(async()=>{const now=r.mark===v?0:v;await api("/api/mark",{episode:selected,clip:r.folder,mark:now});r.mark=now;marks.forEach(([x,o])=>{o.classList.toggle("marked",now===x);o.setAttribute("aria-pressed",String(now===x));});status(now?"Запомнил. Учту при следующем монтаже.":"Оценка снята.");});return [v,b];});
-   pair.append(...marks.map(x=>x[1]));card.append(pair);
-  }
-  if(live&&!r.upload&&!r.pending)card.append(voicePanel(r,video));
-  const more=node("details"),form=node("form"),sent=!!(r.upload||r.pending);more.append(node("summary",sent?"Подробности":"Изменить текст"),form);card.append(more);
+  extra.append(tools);
+  if(live&&!sent)extra.append(voicePanel(r,video));
+  card.append(extra);cards.push({r,card});
+  const more=node("details"),form=node("form");more.append(node("summary",sent?"Подробности":"Изменить текст"),form);card.append(more);
   const title=node("input"),desc=node("textarea"),tags=node("input"),variants=node("select");
   title.value=r.meta.title;title.maxLength=100;title.required=true;title.spellcheck=true;desc.value=r.meta.description;desc.maxLength=5000;tags.value=(r.meta.tags||[]).join(", ");
   variants.add(new Option("Другие варианты",""));(r.meta.title_candidates||[]).forEach(x=>variants.add(new Option(x,x)));
   variants.onchange=()=>{if(variants.value){title.value=variants.value;dirty.add(r.folder);}};
   if(!r.upload){
    // A manual upload to YouTube needs the texts by hand.
-   const pair=node("div",null,"row");card.insertBefore(pair,row.nextSibling);
-   for(const [label,input,done] of [["Скопировать название",title,"Название скопировано."],["Скопировать описание",desc,"Описание скопировано."]]){const c=btn(label);c.onclick=wrap(async()=>{await copy(input.value);status(done);});pair.append(c);}
+      for(const [label,input,done] of [["Скопировать название",title,"Название скопировано."],["Скопировать описание",desc,"Описание скопировано."]]){const c=btn(label);c.onclick=wrap(async()=>{await copy(input.value);status(done);});tools.append(c);}
   }
   form.append(field("Название",title));if(variants.length>2)form.append(variants);form.append(field("Описание",desc),field("Теги",tags));
   if(sent)[title,desc,tags,variants].forEach(x=>x.disabled=true);
@@ -232,8 +272,9 @@ async function showQueue(){
   const links=node("div",null,"links");links.append(link(media("Short.srt",r.folder),"Субтитры SRT"),link(media("YouTube.json",r.folder),"Тексты JSON"));
   if(r.upload&&/^[\w-]{11}$/.test(r.upload.video_id))links.prepend(link(studio(r.upload.video_id),"Открыть в Studio"));
   form.append(links);
-  const gone=btn("Удалить ролик","quiet bad");gone.onclick=wrap(async()=>{dirty.delete(r.folder);unsaved();await remove("Удалить ролик из программы? Копии в галерее и на YouTube останутся, но проверять его на блокировку программа перестанет.","/api/delete",{episode:selected,clip:r.folder});});form.append(gone);
+  const gone=btn("Удалить ролик","quiet bad");gone.onclick=wrap(async()=>{dirty.delete(r.folder);unsaved();await remove("Удалить ролик из программы? Копии в галерее и на YouTube останутся, но проверять его на блокировку программа перестанет.","/api/delete",{episode:selected,clip:r.folder});});extra.append(gone);
  }
+ filters(kinds,cards);
 }
 
 async function copy(text){
@@ -323,6 +364,23 @@ $("#reveal").onclick=wrap(async()=>{
 });
 $("#queues").onchange=wrap(async e=>{const next=e.target.value;if(dirty.size){e.target.value=selected;unsaved();}selected=next;await showQueue();});
 
+// The usual numbers in one touch.
+for(const n of [5,10,20,30]){const b=node("button",String(n));b.type="button";b.dataset.lock="";b.onclick=()=>{make.elements.limit.value=n;make.elements.limit.dispatchEvent(new Event("change"));};$("#amounts").append(b);}
+function amounts(){[...$("#amounts").children].forEach(b=>b.setAttribute("aria-pressed",String(b.textContent===make.elements.limit.value)));}
+make.elements.limit.addEventListener("input",amounts);make.elements.limit.addEventListener("change",amounts);
+async function numbers(){
+ try{
+  const d=await api("/api/digest"),root=$("#numbers");root.replaceChildren();
+  for(const [n,name] of [[d.clips,"роликов"],[d.montages,"монтажей"],[d.liked,"огонь"],[d.bored,"скучно"],[d.complaints,"жалоб"],[d.errors+d.killed,"ошибок"]]){const x=node("div");x.append(node("b",String(n)),node("small",name));root.append(x);}
+  $("#numbers-note").textContent=[d.per_clip?`На один ролик уходит примерно ${d.per_clip<90?d.per_clip+" с":Math.round(d.per_clip/60)+" мин"}.`:"",d.reasons.length?"Чаще всего не нравится: "+d.reasons.map(x=>x[0]).join(", ")+".":""].filter(Boolean).join(" ");
+  $("#version").textContent="ShiroCut "+d.version;
+ }catch(e){status(e.message,true);}
+}
+$("#feedback").onsubmit=wrap(async()=>{
+ const r=(await api("/api/report",{note:$("#feedback-text").value.trim()})).job;
+ if(android)await onPhone("saveReport");else{const a=node("a");a.href="/report?key="+encodeURIComponent(key);a.download=r.name;document.body.append(a);a.click();a.remove();}
+ $("#feedback-text").value="";status(`Отчёт ${android?"в папке Download/ShiroCut":"скачан"}: ${r.name}`);
+});
 const auto=$("#auto"),field$=n=>auto.querySelector(`[name=${n}]`);
 const fontNames={"ZyablickCaps.ttf":"Как на канале"};
 async function useFont(name){
@@ -339,7 +397,7 @@ function settings(){
  const list=$("#font");
  if(!list.options.length){Object.entries(app.fonts).forEach(([k,v])=>list.add(new Option(fontNames[k]||v,k)));useFont(app.settings.font);}
  list.value=app.settings.font;$("#opening").value=app.settings.opening;$("#headline").checked=app.settings.headline;
- $("#energy").value=app.settings.energy;if(document.activeElement!==make.elements.limit)make.elements.limit.value=app.settings.limit;
+ $("#energy").value=app.settings.energy;if(document.activeElement!==make.elements.limit)make.elements.limit.value=app.settings.limit;amounts();
  const picture=$("#banner-view");picture.hidden=$("#banner-drop").hidden=$("#banner-row").hidden=!app.banner;$("#banner-on").checked=app.settings.banner;$("#banner-pick").textContent=app.banner?"Заменить":"Выбрать картинку";
  if(app.banner&&picture.dataset.at!==String(app.banner)){picture.dataset.at=app.banner;picture.src=`/banner.png?key=${encodeURIComponent(key)}&at=${app.banner}`;}
  $("#banner-note").textContent=app.banner?"Появится один раз на 5 секунд, где меньше всего мешает. Только для своего: за чужую рекламу YouTube может удалить ролик.":"Например, ссылка на твой Telegram. Место и момент программа найдёт сама.";

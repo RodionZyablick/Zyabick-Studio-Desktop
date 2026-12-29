@@ -13,6 +13,8 @@ import autocut
 # Some file providers return a name without an extension.
 MIME_EXT = {'video/mp4': '.mp4', 'video/x-matroska': '.mkv', 'video/quicktime': '.mov', 'video/webm': '.webm',
             'video/x-msvideo': '.avi', 'video/avi': '.avi', 'video/mp2t': '.ts', 'video/x-m4v': '.m4v'}
+# ApplicationExitInfo: only the reasons that are not the user's own will.
+EXITS = {2: 'сигнал системы', 3: 'мало памяти', 4: 'вылет', 5: 'вылет в библиотеке', 6: 'приложение не отвечало', 9: 'слишком много ресурсов', 13: 'система, другая причина', 14: 'заморожено'}
 CHOOSE = -3  # Moments are found, the user has to pick.
 QUIET = -2  # Nothing to tell about: trends, texts, a job the user has stopped.
 VIDEO = app.VIDEO
@@ -86,6 +88,25 @@ class AndroidDesk(app.Desk):
         for p in self.inbox.iterdir():
             if p.is_file():
                 p.unlink(missing_ok=True)
+
+    def device(self):
+        return str(self.host.device() or 'Android')
+
+    def look_back(self, files):
+        """How the last runs ended goes to the diary: crashes, and the system stopping a montage."""
+        try:
+            crash = Path(files) / 'crash-seen.txt'
+            if crash.is_file():
+                self.journal.add('crash', text=crash.read_text(encoding='utf-8', errors='replace'))
+                crash.unlink()
+            known = {r.get('at') for r in self.journal.read() if r['k'] in ('killed', 'exit')}
+            for x in reversed(json.loads(self.host.exits())):
+                if x['at'] not in known:
+                    # 125: a foreground service, that is a montage. An idle app is stopped all the time.
+                    working = x['reason'] in (4, 5, 6) or x['reason'] in EXITS and x['importance'] <= 125
+                    self.journal.add('killed' if working else 'exit', at=x['at'], why=EXITS.get(x['reason'], x['reason']), text=x['text'], importance=x['importance'], rss_mb=x['rss_mb'])
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
 
     def dep(self):
         # Publishing uses youtube.py; the Google libraries are not part of the APK.
@@ -167,6 +188,7 @@ def start(native, files, cache, stamp, host):
         prepare_ffmpeg(native, files, cache, stamp)
         check_ffmpeg()
         _server = app.Server(AndroidDesk(Path(files) / 'Zyabick-Exports', host))
+        _server.desk.look_back(files)
         threading.Thread(target=_server.serve_forever, daemon=True).start()
         _server.desk.watch()
     return f'http://{_server.host}/#{_server.desk.secret}'
@@ -190,6 +212,12 @@ def save_clip(episode, clip):
     folder = desk.clip(episode, clip)
     desk.save_clip(folder, app.read_json(folder / 'YouTube.json'))
     return 'true'
+
+
+def save_report():
+    path = next((_server.desk.root / '.report').glob('ShiroCut-report-*.txt'))
+    _server.desk.host.saveText(str(path), path.name)
+    return json.dumps(path.name)
 
 
 def clip_file(episode, clip, name):

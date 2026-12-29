@@ -251,18 +251,19 @@ def process(source,out,work,entities='',srt=None,lang='',maximum=8,target=None,
             write_json(known,{'cues':[[c.start,c.end,c.words,c.marks] for c in cues],'motion':[round(x,2) for x in motion],'levels':[round(x,1) for x in levels],'noises':noises})
     if style.karaoke:cues=studio.spoken(cues)
     if not cues:raise ValueError('Не нашёл реплик. Для обязательных субтитров добавь свой SRT.')
-    songs=[tuple(x) for x in songs]
+    songs=[tuple(x) for x in songs];by={}
     if montage:
         progress('Ищу опенинг и эндинг')
-        songs+=autocut.chapters(source) if not demo else []
-        for other in heard:songs+=autocut.same_sound(levels,other)
+        by={'author':list(songs),'chapters':autocut.chapters(source) if not demo else [],'same':[x for other in heard for x in autocut.same_sound(levels,other)]}
+        songs+=by['chapters']+by['same']
         half=lambda x:(x[0]+x[1])/2<duration/2
-        songs+=[x for x in (sounds.songs(noises,duration) if noises else autocut.music(levels,(),duration)) if not any(half(x)==half(y) for y in songs)]
+        by['sound']=sounds.songs(noises,duration) if noises else autocut.music(levels,(),duration)
+        songs+=[x for x in by['sound'] if not any(half(x)==half(y) for y in songs)]
     found=None
     if scout:
         progress('Gemini смотрит серию')
         found=scout(vid,duration,cues)
-    if found:songs+=found['songs']
+    if found:songs+=found['songs'];by['gemini']=found['songs']
     songs=united(songs,duration)
     # Words of a song are neither a reason to choose a place nor captions.
     cues=[c for c in cues if shared([(c.start,c.end)],songs)<.5*(c.end-c.start)]
@@ -296,7 +297,7 @@ def process(source,out,work,entities='',srt=None,lang='',maximum=8,target=None,
     avoid=[(a,b,4) for a,b in shown]
     p={'work':work,'entities':entities,'event':event,'part':part,'look':look,'width':width,'crop':crop,'mute':mute,'font':font,'opening':opening,'top':top,
        'energy':energy,'banner':BANNER if banner else '','takes':takes,'skip':skip,'target':target,'montage':montage,'duration':duration,'vid':vid,'audio':audio,
-       'songs':songs,'moments':moments,'info':info}
+       'songs':songs,'moments':moments,'info':info,'noises':noises,'songs_by':by}
     if banner:shutil.copyfile(banner,out/BANNER)
     if montage and not demo:
         # Everything render_planned() and remix() need without listening to the whole video again.

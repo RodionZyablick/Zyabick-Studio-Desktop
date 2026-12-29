@@ -8,6 +8,7 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 
 /** Writes down why the app crashed, so that the next start can show it. Nothing is sent anywhere. */
 public final class Studio extends Application {
@@ -35,7 +36,8 @@ public final class Studio extends Application {
         try {
             if (!report.isFile()) return null;
             String text = new String(Files.readAllBytes(report.toPath()), StandardCharsets.UTF_8);
-            Files.delete(report.toPath());
+            // The diary of the program takes it from here (android_main.py).
+            Files.move(report.toPath(), new File(getFilesDir(), "crash-seen.txt").toPath(), StandardCopyOption.REPLACE_EXISTING);
             return text;
         } catch (IOException e) {
             return null;
