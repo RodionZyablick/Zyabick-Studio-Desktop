@@ -2,5 +2,5 @@
 def mirror = 'https://maven-central.storage-download.googleapis.com/maven2/'
 beforeSettings { s ->
   s.pluginManagement.repositories { google(); maven { url = mirror }; gradlePluginPortal() }
-  s.dependencyResolutionManagement.repositories { google(); maven { url = mirror; content { excludeGroup 'k2fsa' } } }
+  s.dependencyResolutionManagement.repositories { google(); maven { url = mirror; content { excludeGroup 'k2fsa'; excludeGroup 'k2fsa.sounds' } } }
 }

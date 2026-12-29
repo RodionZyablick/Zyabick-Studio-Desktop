@@ -3,7 +3,7 @@ import json,random,tempfile,threading,unittest
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
-import autocut,mind,taste,titles
+import autocut,mind,sounds,taste,titles
 from episode import Window
 from studio import Cue
 
@@ -90,6 +90,25 @@ class Songs(unittest.TestCase):
     def test_names_of_chapters(self):
         for x in ('Opening','OP','ED1','Опенинг','Ending 2','Титры'):self.assertTrue(autocut.SONG.search(x),x)
         for x in ('Part A','Open the door','Education','Часть 1'):self.assertFalse(autocut.SONG.search(x),x)
+
+def ear(**x):return {**dict.fromkeys(sounds.GROUPS,0.),**x}
+class Sounds(unittest.TestCase):
+    def test_songs_are_not_music_under_a_talk(self):
+        talk=ear(speech=.7,music=.6);song=ear(music=.9,song=.2);x=[talk]*264;x[12:30]=[song]*18;x[224:242]=[song]*18
+        self.assertEqual(sounds.songs(x,1320),[(58.,152.),(1118.,1212.)])
+        x=[talk]*264;x[12:18]=[song]*6;x[100:118]=[song]*18;self.assertEqual(sounds.songs(x,1320),[]);self.assertEqual(sounds.songs([song]*120,600),[])
+    def test_laughter_lifts_a_scene_and_is_named(self):
+        x=[ear(speech=.8)]*4+[ear(laugh=.5,scream=.05)]+[ear()]*4;up=sounds.lift(x,90,2)
+        self.assertEqual((up[39],up[40],up[49],up[50]),(0,9,9,0));self.assertEqual(sounds.inside(x,[(18,24)]),['смех']);self.assertEqual(sounds.inside(x,[(0,21)]),[])
+    def test_the_program_is_heard_piece_by_piece(self):
+        with tempfile.TemporaryDirectory() as t:
+            t=Path(t);p=t/'ear';p.write_text('#!/bin/sh\necho \'AudioEvent(name="Giggle", index=18, prob=0.7)\';echo \'AudioEvent(name="Speech", index=0, prob=9e-05)\'\n');p.chmod(0o755);(t/'m').write_text('');said=[]
+            autocut.run([autocut.binary('ffmpeg'),'-v','error','-f','lavfi','-i','sine=d=27',str(t/'a.wav')])
+            self.assertEqual(sounds.listen(t/'a.wav',0),[])
+            with patch.dict('os.environ',{'ZYABICK_TAGS':str(p),'ZYABICK_TAGS_MODEL':str(t/'m'),'ZYABICK_TAGS_LABELS':str(t/'m')}):x=sounds.listen(t/'a.wav',0,said.append)
+            p.write_text('#!/bin/sh\nexit 3\n')
+            with patch.dict('os.environ',{'ZYABICK_TAGS':str(p),'ZYABICK_TAGS_MODEL':str(t/'m'),'ZYABICK_TAGS_LABELS':str(t/'m')}):self.assertEqual(sounds.listen(t/'a.wav',0),[])
+            self.assertEqual((len(x),x[5]['laugh'],x[0]['speech'],len(said)),(6,.7,0.,1))
 
 class Joins(unittest.TestCase):
     def joints(self,segments,lines,cuts=()):

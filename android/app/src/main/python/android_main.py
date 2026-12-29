@@ -41,6 +41,7 @@ def prepare_ffmpeg(native, files, cache, stamp):
     fonts.write_text(FONTS.format(cache=cache / 'fontconfig'), encoding='utf-8')
     os.environ.update(ZYABICK_FFMPEG=str(native / 'libffmpeg.so'), ZYABICK_FFPROBE=str(native / 'libffprobe.so'),
                       ZYABICK_ASR=str(native / 'libspeech.so'), ZYABICK_ASR_LIBS=str(native),
+                      ZYABICK_TAGS=str(native / 'libtagging.so'), ZYABICK_TAGS_MODEL=str(native / 'libsoundmodel.so'), ZYABICK_TAGS_LABELS=str(native / 'libsoundnames.so'),
                       LD_LIBRARY_PATH=str(libraries), FONTCONFIG_FILE=str(fonts), TMPDIR=str(cache))
 
 

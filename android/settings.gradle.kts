@@ -13,6 +13,12 @@ dependencyResolutionManagement {
             metadataSources { artifact() }
             content { includeGroup("k2fsa") }
         }
+        ivy {
+            url = uri("https://github.com/k2-fsa/sherpa-onnx/releases/download/audio-tagging-models/")
+            patternLayout { artifact("[module]-[revision].[ext]") }
+            metadataSources { artifact() }
+            content { includeGroup("k2fsa.sounds") }
+        }
     }
 }
 rootProject.name = "zyabick-android"

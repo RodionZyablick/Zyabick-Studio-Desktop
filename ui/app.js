@@ -161,6 +161,7 @@ function choice(root,rows){
   img.loading="lazy";img.alt="";img.src=`/preview/${encodeURIComponent(selected)}/${encodeURIComponent(r.folder)}?key=${encodeURIComponent(key)}`;
   text.append(node("b",r.why||(r.lines||[]).slice(0,2).join(" ")||"Момент без реплик"));
   if(r.why&&r.lines?.length)text.append(node("small","«"+r.lines.slice(0,2).join(" ")+"»"));
+  if(r.sounds?.length)text.append(node("small","Слышно: "+r.sounds.join(", ")));
   if(r.source_spans?.length)text.append(node("small",clock(r.source_spans[0][0])+"–"+clock(r.source_spans.at(-1)[1])));
   tick.type="checkbox";tick.checked=chosen.has(r.folder);tick.onchange=()=>{tick.checked?chosen.add(r.folder):chosen.delete(r.folder);name();};
   line.append(img,text,tick);root.append(line);
@@ -190,6 +191,7 @@ async function showQueue(){
   if(r.check){if(r.check.state!=="ok")card.append(node("p",r.check.text,"warning"));else if(r.schedule)state.textContent+=`. Блокировок нет, проверено ${when(r.check.at)}`;}
   for(const w of r.warnings||[])card.append(node("p",w,"warning"));
   if(r.why)card.append(node("p",r.why,"state"));
+  if(r.sounds?.length)card.append(node("p","Слышно: "+r.sounds.join(", "),"state"));
   if(r.rank&&r.rank<=Math.ceil(queueData.results.length/4)&&queueData.results.length>4)state.textContent+=" · сильный момент";
   const row=node("div",null,"row");card.append(row);
   if(live&&!r.upload&&!r.pending){const p=btn("Опубликовать","go");publish([r.folder],p);row.append(p);}

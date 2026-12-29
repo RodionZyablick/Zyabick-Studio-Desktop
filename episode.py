@@ -8,6 +8,7 @@ from pathlib import Path
 import asr
 import autocut
 import studio
+import sounds
 import styles
 import taste
 import titles
@@ -228,7 +229,7 @@ def process(source,out,work,entities='',srt=None,lang='',maximum=8,target=None,
     kept=recall(known)
     if kept:
         progress('Эта серия уже разобрана, беру готовое')
-        cues,motion,levels=kept
+        cues,motion,levels,noises=kept
     else:
         inside=None if srt else autocut.own_subtitles(source,autocut.binary('ffprobe'),audio)
         own=studio.read_ass(autocut.run([autocut.binary('ffmpeg'),'-v','error','-nostdin','-i',str(source),'-map',f'0:{inside}','-f','ass','-'])) if inside is not None else []
@@ -244,9 +245,10 @@ def process(source,out,work,entities='',srt=None,lang='',maximum=8,target=None,
         if montage and audio is not None:
             progress('Слушаю, где накал…')
             levels=autocut.loudness(autocut.binary('ffmpeg'),source,audio)
+        noises=sounds.listen(source,audio,progress) if montage and audio is not None else []
         if known and cues and montage:
             Path(known).parent.mkdir(exist_ok=True)
-            write_json(known,{'cues':[[c.start,c.end,c.words,c.marks] for c in cues],'motion':[round(x,2) for x in motion],'levels':[round(x,1) for x in levels]})
+            write_json(known,{'cues':[[c.start,c.end,c.words,c.marks] for c in cues],'motion':[round(x,2) for x in motion],'levels':[round(x,1) for x in levels],'noises':noises})
     if style.karaoke:cues=studio.spoken(cues)
     if not cues:raise ValueError('Не нашёл реплик. Для обязательных субтитров добавь свой SRT.')
     songs=[tuple(x) for x in songs]
@@ -255,7 +257,7 @@ def process(source,out,work,entities='',srt=None,lang='',maximum=8,target=None,
         songs+=autocut.chapters(source) if not demo else []
         for other in heard:songs+=autocut.same_sound(levels,other)
         half=lambda x:(x[0]+x[1])/2<duration/2
-        songs+=[x for x in autocut.music(levels,(),duration) if not any(half(x)==half(y) for y in songs)]
+        songs+=[x for x in (sounds.songs(noises,duration) if noises else autocut.music(levels,(),duration)) if not any(half(x)==half(y) for y in songs)]
     found=None
     if scout:
         progress('Gemini смотрит серию')
@@ -267,6 +269,7 @@ def process(source,out,work,entities='',srt=None,lang='',maximum=8,target=None,
     if not cues:raise ValueError('Кроме песен, реплик не нашлось. Проверь, какие места вырезаны.')
     if montage:
         motion=autocut.interest(motion,levels,[(c.start,c.end) for c in cues],duration)
+        motion=[x+y for x,y in zip(motion,sounds.lift(noises,len(motion),autocut.FPS))]
         for a,b in songs:
             for i in range(round(a*autocut.FPS),min(len(motion),round(b*autocut.FPS))):motion[i]=0.
     info=dict(info or {})
@@ -283,7 +286,7 @@ def process(source,out,work,entities='',srt=None,lang='',maximum=8,target=None,
         points=min(4,.25*sum(s for t,s in strong if w.start<=t<w.end)*60/(w.end-w.start))
         # The whole moment has to fit: half of a joke is not a joke.
         points+=max((1.6*(m['score']-3)*(max(0,min(w.end,m['end'])-max(w.start,m['start']))/(m['end']-m['start']))**2 for m in moments),default=0)
-        return points+(liking(taste.features(w,cues)) if liking else 0)
+        return points+(liking(taste.features(w,cues,noises)) if liking else 0)
     if not montage:worth=None
     # A montage needs room for what is skipped between the takes.
     windows=find_scenes(duration,motion,cues,autocut.SHORTEST,maximum,sensitivity,ROOM[skip][takes],TIGHT[skip][takes],shown,worth=worth) if montage else find_scenes(duration,motion,cues,target,maximum,sensitivity,shown=shown)
@@ -318,7 +321,7 @@ def process(source,out,work,entities='',srt=None,lang='',maximum=8,target=None,
         strongest=sorted(range(len(plans)),key=lambda n:-plans[n][0].score)
         for i,(w,segments) in enumerate(plans,1):
             row={'folder':f'Short_{i:02d}','window':asdict(w),'rank':strongest.index(i-1)+1,'state':'planned','plan':segments}
-            if montage:row['features']=taste.features(w,cues)
+            if montage:row.update(features=taste.features(w,cues,noises),sounds=sounds.inside(noises,[(a,a+n) for a,n in segments or ()]))
             best=max(moments,key=lambda m:shared([(m['start'],m['end'])],[(a,a+n) for a,n in segments or ()])/(m['end']-m['start']),default=None)
             if best and segments and shared([(best['start'],best['end'])],[(a,a+n) for a,n in segments])>=.4*(best['end']-best['start']):row['why']=best['why']
             manifest['results'].append(row)
@@ -344,10 +347,10 @@ def united(spans,duration):
     return joined
 
 def recall(known):
-    """The analysis of this very video from an earlier montage: (cues, motion, levels) or None."""
+    """The analysis of this very video from an earlier montage: (cues, motion, levels, noises) or None."""
     try:
         x=json.loads(Path(known).read_text(encoding='utf-8'))
-        return [studio.Cue(a,b,w,tuple(tuple(m) for m in marks)) for a,b,w,marks in x['cues']],x['motion'],x['levels']
+        return [studio.Cue(a,b,w,tuple(tuple(m) for m in marks)) for a,b,w,marks in x['cues']],x['motion'],x['levels'],x['noises']
     except (OSError,ValueError,KeyError,TypeError):return None
 
 def load_project(out):

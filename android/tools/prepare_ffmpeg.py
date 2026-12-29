@@ -3,7 +3,8 @@
 Usage: prepare_ffmpeg.py OUTPUT ABI[,ABI] FFMPEG.aar LIBRARY.aar [SPEECH.tar.bz2]
 The result per ABI: libffmpeg.so and libffprobe.so (programs) and libffdeps.so (a ZIP of
 shared libraries under their real sonames, unpacked by android_main.py on first start).
-For arm64 also libspeech.so (sherpa-onnx-offline) with its libonnxruntime.so and libc++_shared.so.
+For arm64 also libspeech.so (sherpa-onnx-offline) with its libonnxruntime.so and libc++_shared.so,
+and libtagging.so with the model of sounds.py.
 """
 import hashlib, io, posixpath, shutil, stat, struct, sys, tarfile, zipfile
 from pathlib import Path
@@ -45,22 +46,30 @@ class Libraries:
 
 
 SPEECH_SHA256 = '3f4332795bed6fccc0984fc19f715bf6858f0155d285148aa6a3158d6a0a6c31'
-SPEECH = {'bin/sherpa-onnx-offline': 'libspeech.so', 'lib/libonnxruntime.so': 'libonnxruntime.so'}
+SPEECH = {'bin/sherpa-onnx-offline': 'libspeech.so', 'lib/libonnxruntime.so': 'libonnxruntime.so',
+          'bin/sherpa-onnx-offline-audio-tagging': 'libtagging.so'}
+SOUNDS_SHA256 = 'bec8bfa0af2c20ec3a9e7c6dd6c92d0fb6e96d6b25370ebe7a48e7283a60a02c'
+# Not libraries: Android unpacks to a readable folder only what looks like one.
+SOUNDS = {'model.int8.onnx': 'libsoundmodel.so', 'class_labels_indices.csv': 'libsoundnames.so'}
 
 
-def prepare_speech(folder, archive, packages):
-    if hashlib.sha256(Path(archive).read_bytes()).hexdigest() != SPEECH_SHA256:
-        raise SystemExit('The speech engine archive is not the expected one')
-    left = dict(SPEECH)
+def unpack(folder, archive, digest, wanted):
+    if hashlib.sha256(Path(archive).read_bytes()).hexdigest() != digest:
+        raise SystemExit(f'{archive} is not the expected archive')
+    left = dict(wanted)
     with tarfile.open(archive) as tar:
         for item in tar:
             target = left.pop('/'.join(item.name.split('/')[1:]), None)
             if target:
                 (folder / target).write_bytes(tar.extractfile(item).read())
+    if left:
+        raise SystemExit(f'Missing in {archive}: {list(left)}')
+
+
+def prepare_speech(folder, archive, packages):
+    unpack(folder, archive, SPEECH_SHA256, SPEECH)
     runtime = [p for p in packages if 'jni/arm64-v8a/libmmkv.so' in p.namelist()]
     (folder / 'libc++_shared.so').write_bytes(runtime[0].read('jni/arm64-v8a/libc++_shared.so'))
-    if left:
-        raise SystemExit(f'Missing in the speech engine archive: {list(left)}')
 
 
 def prepare(output, abi, packages):
@@ -102,7 +111,10 @@ def main():
         prepare(output, abi, packages)
         for archive in sys.argv[3:]:
             if archive.endswith('.tar.bz2') and abi == 'arm64-v8a':
-                prepare_speech(output / abi, archive, packages)
+                if 'ced-mini' in archive:
+                    unpack(output / abi, archive, SOUNDS_SHA256, SOUNDS)
+                else:
+                    prepare_speech(output / abi, archive, packages)
 
 
 if __name__ == '__main__':

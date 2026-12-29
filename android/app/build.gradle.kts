@@ -19,8 +19,8 @@ android {
         applicationId = "com.zyabick.studio"
         minSdk = 29
         targetSdk = 36
-        versionCode = 1040000
-        versionName = "1.4.0"
+        versionCode = 1050000
+        versionName = "1.5.0"
         ndk { abiFilters += targetAbis }
     }
 
@@ -53,14 +53,14 @@ android {
         jniLibs {
             // FFmpeg is started as a program, so it must be unpacked to disk by the installer.
             useLegacyPackaging = true
-            keepDebugSymbols += listOf("**/libff*.so", "**/libspeech.so", "**/libonnxruntime.so")
+            keepDebugSymbols += listOf("**/libff*.so", "**/libspeech.so", "**/libonnxruntime.so", "**/libtagging.so", "**/libsound*.so")
         }
     }
 }
 
 val engineSources = tasks.register<Sync>("engineSources") {
     from(rootProject.file("..")) {
-        include("app.py", "autocut.py", "episode.py", "studio.py", "styles.py", "titles.py", "titles.json", "youtube.py", "asr.py", "trends.py", "writer.py", "mind.py", "taste.py",
+        include("app.py", "autocut.py", "episode.py", "studio.py", "styles.py", "titles.py", "titles.json", "youtube.py", "asr.py", "trends.py", "writer.py", "mind.py", "taste.py", "sounds.py",
                 "fonts/*.ttf", "fonts/*.otf", "batch_upload.py",
                 "schedule_release.py", "upload_private.py", "ui/**")
     }
@@ -93,6 +93,8 @@ dependencies {
     ffmpegPackages("com.tencent:mmkv-shared:2.5.0@aar")
     // Speech recognition engine (Apache-2.0). The model is downloaded by the app when it is first needed.
     ffmpegPackages("k2fsa:sherpa-onnx:2.0.4:android-aarch64-termux-shared@tar.bz2")
+    // Songs, laughter, screams: CED-mini (GPL-3.0), 10 MB of it go into the APK.
+    ffmpegPackages("k2fsa.sounds:sherpa-onnx-ced-mini-audio-tagging:2024-04-19@tar.bz2")
 }
 
 abstract class PrepareFfmpeg @Inject constructor(private val exec: ExecOperations) : DefaultTask() {
