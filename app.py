@@ -10,7 +10,7 @@ import argparse, hmac, json, math, os, re, secrets, shutil, stat, subprocess, sy
 import asr, autocut, episode, growth, journal, mind, poster, studio, styles, titles, trends, writer, youtube, batch_upload, schedule_release
 from upload_private import selected_channel
 
-VERSION = '1.9.1'
+VERSION = '1.9.2'
 HOME = Path(__file__).resolve().parent
 UI = HOME / 'ui'
 ASSETS = {'/':'index.html','/cat.svg':'cat.svg','/app.js':'app.js','/style.css':'style.css'}

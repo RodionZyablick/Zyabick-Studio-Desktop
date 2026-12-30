@@ -104,7 +104,9 @@ def _run(cmd, path=None, env=None, tell=None):
             errors.seek(0)
             if proc.returncode == -9:
                 raise Killed('Телефону не хватило памяти. Закрой другие приложения и попробуй снова.')
-            raise MediaCommandError(errors.read().decode('utf-8', errors='replace').strip()[-1800:] or f'FFmpeg остановился с кодом {proc.returncode}.')
+            text = errors.read().decode('utf-8', errors='replace').strip()
+            # The cause comes first, the last lines only say that nothing was written.
+            raise MediaCommandError((text if len(text) <= 1800 else text[:1200] + '\n...\n' + text[-600:]) or f'FFmpeg остановился с кодом {proc.returncode}.')
     return out
 
 
@@ -682,6 +684,9 @@ def render(source, folder, segments, vid, audio, width, height, fps, crop, name,
         if 'no space left' in str(e).lower():
             raise
         first = e
+    # Without dissolves too, if it was not about memory: a plain join is better than no clip.
+    if not isinstance(first, Killed):
+        joins = [(side, 0) for side, _ in joins]
     try:
         if not clean:
             return _render(*same, name, tell, moments, banner, joins, None, LIGHT)
@@ -702,6 +707,8 @@ def _render(source, folder, segments, vid, audio, width, height, fps, crop, name
     clean: a second file, the same clip without the banner."""
     inputs, chains = [], []
     joins = list(joins) or [(0, 0)] * (len(segments) - 1)
+    # FFmpeg 7, the one in the phone, forgets the rate after trim and setpts, and xfade refuses to start without it. 6.1 and 9 do not mind.
+    steady = f',fps={fps}'
     for n, (start, length) in enumerate(segments):
         early = math.floor(lead(source, start) * fps) / fps
         # What the neighbours share: sound on both sides of a join, pictures of a dissolve.
@@ -709,7 +716,7 @@ def _render(source, folder, segments, vid, audio, width, height, fps, crop, name
         ahead, behind = min(round(melt / 2 * fps), round(early * fps)), round(melted / 2 * fps)
         inputs += ['-threads', str(load[0]), '-ss', f'{start - early:.6f}', '-t', f'{early + length + 1:.6f}', '-i', str(source)]
         chains.append(f'[{n}:{vid}]{framing(width, height, crop)},setsar=1,fps={fps}:start_time=0,trim=start_frame={round(early * fps) - ahead},tpad=stop_mode=clone:stop_duration=2,'
-                      f'setpts=PTS-STARTPTS,trim=end_frame={round(length * fps) + ahead + behind},setpts=PTS-STARTPTS,settb=1/{fps}[v{n}]')
+                      f'setpts=PTS-STARTPTS,trim=end_frame={round(length * fps) + ahead + behind},setpts=PTS-STARTPTS,settb=1/{fps}{steady}[v{n}]')
         sound = f'[{n}:{audio}]aresample=48000:async=1:first_pts=0,atrim=start_sample={round((early - before) * 48000)},asetpts=PTS-STARTPTS,' if audio is not None else 'anullsrc=r=48000:cl=stereo,'
         fade = f',afade=t=in:d=0.05,afade=t=out:st={length - .15:.6f}:d=0.15' if len(segments) > 1 and not before and not after else ''
         chains.append(f'{sound}aformat=sample_fmts=fltp:channel_layouts=stereo,apad,atrim=end_sample={round((length + before + after) * 48000)},asetpts=PTS-STARTPTS{fade}[a{n}]')
@@ -719,9 +726,9 @@ def _render(source, folder, segments, vid, audio, width, height, fps, crop, name
         frames = 2 * round(melt / 2 * fps)
         if frames:
             # Both sides give half of the dissolve, so its middle stays where the cut would be.
-            chains.append(f'[{video}][v{n}]xfade=transition=fade:duration={frames / fps:.6f}:offset={(played - frames // 2) / fps:.6f},settb=1/{fps}[p{n}]')
+            chains.append(f'[{video}][v{n}]xfade=transition=fade:duration={frames / fps:.6f}:offset={(played - frames // 2) / fps:.6f},settb=1/{fps}{steady}[p{n}]')
         else:
-            chains.append(f'[{video}][v{n}]concat=n=2:v=1:a=0,settb=1/{fps}[p{n}]')
+            chains.append(f'[{video}][v{n}]concat=n=2:v=1:a=0,settb=1/{fps}{steady}[p{n}]')
         chains.append(f'[{heard}][a{n}]acrossfade=d={2 * side:.6f}:c1=qsin:c2=qsin[s{n}]' if side else f'[{heard}][a{n}]concat=n=2:v=0:a=1[s{n}]')
         video, heard, played = f'p{n}', f's{n}', played + round(segments[n][1] * fps)
     chains.append(f'[{video}]null[joined];[{heard}]anull[a]')
