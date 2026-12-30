@@ -638,17 +638,22 @@ def banner_place(source, segments, vid, crop, width, height, picture, lines, kar
     return best[1]
 
 
+def shown_for(place):
+    return place[6] if len(place) > 6 else BANNER_SECONDS
+
+
 def banner_input(place):
-    return ['-loop', '1', '-framerate', '30', '-t', f'{BANNER_SECONDS}', '-i', place[0]] if place else []
+    return ['-loop', '1', '-framerate', '30', '-t', f'{shown_for(place)}', '-i', place[0]] if place else []
 
 
 def banner_graph(video, number, place, ass, clean=False):
     """Captions over [video], and over them the banner from input `number`, as [v]. clean: the same without the banner as [clean]."""
     if not place:
         return f'[{video}]{ass}[v]'
-    _, w, h, at, x, y = place
-    return (f'[{number}:v]scale={w}:{h},format=yuva420p,fade=t=in:d=0.3:alpha=1,fade=t=out:st={BANNER_SECONDS - .3}:d=0.3:alpha=1,setpts=PTS+{at}/TB[banner];'
-            f"[{video}]{ass}{',split[text][plain];[plain]format=yuv420p[clean]' if clean else '[text]'};[text][banner]overlay={x}:{y}:eof_action=pass:enable='between(t,{at},{at + BANNER_SECONDS})',format=yuv420p[v]")
+    _, w, h, at, x, y = place[:6]
+    long = shown_for(place)
+    return (f'[{number}:v]scale={w}:{h},format=yuva420p,fade=t=in:d=0.3:alpha=1,fade=t=out:st={long - .3:.3f}:d=0.3:alpha=1,setpts=PTS+{at}/TB[banner];'
+            f"[{video}]{ass}{',split[text][plain];[plain]format=yuv420p[clean]' if clean else '[text]'};[text][banner]overlay={x}:{y}:eof_action=pass:enable='between(t,{at},{at + long:.3f})',format=yuv420p[v]")
 
 
 def joints(source, vid, segments, lines, duration):

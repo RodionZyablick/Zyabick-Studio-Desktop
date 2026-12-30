@@ -93,7 +93,21 @@
 </div>
 <div id="share-list"></div>
 <button type="button" class="quiet" id="sync" data-lock hidden>Обновить аккаунты и просмотры</button>
-<details id="ad-box" hidden><summary>Рекламный баннер</summary><div class="card banner"><p class="fine">Для аккаунтов с пометкой «Под рекламу». В ролики для YouTube он не попадёт: там чужая реклама запрещена.</p><img id="ad-view" alt="Рекламный баннер" hidden><div class="row"><button type="button" id="ad-pick" class="quiet" data-lock>Выбрать картинку</button><button type="button" id="ad-drop" class="quiet" data-lock hidden>Убрать</button></div><input id="ad-file" type="file" accept="image/*" hidden></div></details>
+<details id="ad-box"><summary>Реклама<small id="ad-state"></small></summary>
+<p class="fine" id="ad-hint"></p>
+<div id="ad-file-links"></div>
+<div id="order-list"></div>
+<details id="order-box"><summary>Добавить заказ</summary><form class="card" id="order">
+<ol><li>Открой площадку и выбери заказ с логотипом:<div id="order-sites"></div></li><li>Скопируй условия заказа целиком и вставь сюда.</li><li>Скачай там логотип, лучше PNG без фона, и приложи.</li></ol>
+<label class="field">Условия<textarea id="order-text" maxlength="12000" rows="5"></textarea></label>
+<label class="field">Ссылка на заказ<input id="order-url" type="url" maxlength="500" placeholder="https://"></label>
+<label class="field">Логотип<input id="order-logo" type="file" accept="image/*"></label>
+<button class="go" data-lock>Проверить и добавить</button>
+<p class="fine">Если подключён Gemini, условия прочитает он. За вход в заказ не плати и пароли не давай.</p>
+</form></details>
+<details id="contest-box" hidden><summary>Какой ролик набрал больше</summary><p class="fine" id="contest-note"></p><div id="contest"></div></details>
+<details><summary>Свой баннер вместо заказа</summary><div class="card banner"><p class="fine">Ставится, когда подходящих заказов нет. В YouTube не попадёт: там чужая реклама запрещена.</p><img id="ad-view" alt="Рекламный баннер" hidden><div class="row"><button type="button" id="ad-pick" class="quiet" data-lock>Выбрать картинку</button><button type="button" id="ad-drop" class="quiet" data-lock hidden>Убрать</button></div><input id="ad-file" type="file" accept="image/*" hidden></div></details>
+</details>
 <details id="zernio-box"><summary>Автопубликация<small id="zernio-state"></small></summary>
 <form class="card" id="zernio">
 <p id="zernio-note"></p>

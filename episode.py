@@ -415,7 +415,7 @@ def used_hooks(out,manifest,but=None):
 
 PREVIEWS='previews'
 PROJECT='project.json'
-BANNER='banner.png';CLEAN='Short_Clean.mp4';AD='Short_Ad.mp4'
+BANNER='banner.png';CLEAN='Short_Clean.mp4';AD='Short_Ad.mp4';AD_TAG='Short_Ad.txt'
 # How many seconds of a clip its neighbours may have shown: first none, then a little if the clips do not add up.
 REPEATS=(1.,4.,8.,12.)
 
@@ -553,20 +553,30 @@ def same_sound(folder):
         clean.unlink(missing_ok=True);raise
     finally:new.unlink(missing_ok=True)
 
-def put_ad(folder,base,picture):
-    """A separate copy with somebody else's banner: only for accounts that the author has given to ads. The finished clip stays as it is."""
+def ad_ready(folder,base,picture,tag=''):
+    ad=folder/AD
+    try:return ad.stat().st_mtime>max((folder/base).stat().st_mtime,Path(picture).stat().st_mtime) and ((folder/AD_TAG).read_text() if (folder/AD_TAG).is_file() else '')==tag
+    except OSError:return False
+
+def put_ad(folder,base,picture,seconds=0,tag=''):
+    """A separate copy with somebody else's banner: only for accounts that the author has given to ads. The finished clip stays as it is.
+    seconds: how long an order wants its logo on the screen, more than the clip means all of it. tag: whose banner it is."""
     folder=Path(folder);ad=folder/AD;source=folder/base;picture=Path(picture)
-    if ad.is_file() and ad.stat().st_mtime>max(source.stat().st_mtime,picture.stat().st_mtime):return
+    if ad_ready(folder,base,picture,tag):return
     d=json.loads(autocut.run([autocut.binary('ffprobe'),'-v','error','-select_streams','v:0','-show_entries','stream=width,height:format=duration','-of','json',str(source)]))
     width,height,length=d['streams'][0]['width'],d['streams'][0]['height'],float(d['format']['duration'])
     if length<autocut.BANNER_SECONDS+2:raise ValueError('Ролик слишком короткий для рекламного баннера.')
     try:lines=[(a,b,titles.strength(t)) for a,b,t in json.loads((folder/'YouTube.json').read_text(encoding='utf-8')).get('lines') or []]
     except (OSError,ValueError,TypeError):lines=[]
     place=autocut.banner_place(source,[(0,length)],0,False,width,height,picture,lines,width==height);new=folder/'Short_Ad.new.mp4'
+    if seconds>autocut.BANNER_SECONDS:
+        # A logo that stays for long is smaller, so that it does not cover the picture.
+        name,w,h,at,x,y=place;small=lambda n:max(2,round(n*.35)*2);seconds=min(seconds,length)
+        place=(name,small(w),small(h),min(at,length-seconds),x+(w-small(w))//2,y,seconds)
     try:
         autocut.run([autocut.binary('ffmpeg'),'-v','error','-nostdin','-y','-i',str(source),*autocut.banner_input(place),'-filter_complex',autocut.banner_graph('0:v',1,place,'null'),'-map','[v]','-map','0:a','-map_metadata','-1',
                      '-c:v','libx264','-preset','fast','-crf','19','-threads','4','-c:a','copy','-movflags','+faststart',str(new)])
-        media_check(folder,length,width,new.name,height);new.replace(ad)
+        media_check(folder,length,width,new.name,height);ad.unlink(missing_ok=True);(folder/AD_TAG).write_text(tag);new.replace(ad)
     finally:new.unlink(missing_ok=True)
 
 def add_voice(folder,recording):

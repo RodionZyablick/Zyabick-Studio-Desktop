@@ -555,9 +555,9 @@ async function showShare(){
    if(x.banner&&a.place==="tiktok")text.append(node("small","С баннером: собран до появления чистых версий. В TikTok лучше без него","bad"));
    const top=node("div",null,"open");top.append(img,text);line.append(top);
    const go=btn(android?.sendTo?"Открыть в "+places[a.place]:"Скопировать текст",opened.has(id)?"quiet":"go"),done=btn("Выложил",opened.has(id)?"go":"quiet"),skip=btn("Не сюда");
-   if(a.ad&&!x.ad){go.textContent="Поставить рекламу";go.className="go";done.disabled=true;go.onclick=wrap(async()=>{if(!app.ad)throw Error("Сначала добавь рекламный баннер ниже.");await waitJob((await api("/api/ad",ref(x))).job);await showShare();status("Готово, теперь открывай.");});}
+   if(a.ad&&!x.ad){go.textContent="Поставить рекламу";go.className="go";done.disabled=true;go.onclick=wrap(async()=>{if(!a.picture)throw Error("Сначала добавь заказ в разделе «Реклама» ниже.");await waitJob((await api("/api/ad",{...ref(x),account:a.id})).job);await showShare();status("Готово, теперь открывай.");});}
    else go.onclick=wrap(async()=>{await copy((a.ad?"Реклама\n":"")+x.text);if(android?.sendTo)await onPhone("sendTo",x.episode,x.clip,a.ad?"ad:"+a.place:a.place);opened.add(id);await showShare();status(a.ad?"Текст скопирован. Перед публикацией включи отметку о рекламе.":"Текст скопирован, вставь его в описание.");});
-   done.onclick=mark("out",`Отметил: вышел в @${a.name}.`);skip.onclick=mark("skip","Подобрал другой.");
+   done.onclick=mark("out",a.ad&&a.order?"Отметил. Теперь сдай ссылку на площадке, кнопка в разделе «Реклама».":`Отметил: вышел в @${a.name}.`);skip.onclick=mark("skip","Подобрал другой.");
    acts.append(go,done,skip);line.append(acts);box.append(line);
   }
   list.append(box);
@@ -573,7 +573,7 @@ let table=[];const levels={PUBLIC_TO_EVERYONE:"Все",MUTUAL_FOLLOW_FRIENDS:"Д
 const at=t=>new Date(t).toLocaleString("ru",{weekday:"short",day:"numeric",month:"short",hour:"2-digit",minute:"2-digit"});
 function autoShare(s){
  const byself=s.accounts.filter(a=>!a.holds),who=Object.fromEntries(s.accounts.map(a=>[a.id,a])),ahead=$("#ahead"),list=$("#table"),wait=$("#waiting");table=s.timetable;
- $("#auto-share").hidden=!byself.length&&!s.waiting.length;$("#sync").hidden=!s.zernio;$("#ad-box").hidden=!s.accounts.some(a=>a.ad);
+ $("#auto-share").hidden=!byself.length&&!s.waiting.length;$("#sync").hidden=!s.zernio;showAds(s);
  ahead.replaceChildren();for(const n of [1,3,7]){const b=btn(String(n),"");b.setAttribute("aria-pressed",String(n===s.ahead));b.onclick=wrap(async()=>{await api("/api/settings",{ahead:n});await showShare();});ahead.append(b);}
  list.replaceChildren();$("#table-box").hidden=$("#consent").hidden=$("#spread").hidden=!table.length;
  $("#table-head").textContent=`Посмотреть: ${clips(table.length)}`;$("#spread").textContent=`Запланировать ${clips(table.length)}`;
@@ -592,6 +592,43 @@ function autoShare(s){
  $("#zernio-note").textContent=s.zernio?"Подключена. Ролики выходят сами, даже когда телефон выключен."+(s.views_problem?" "+s.views_problem:""):"Ролики будут выходить сами в TikTok и Instagram по расписанию, на все аккаунты сразу.";
  const view=$("#ad-view");view.hidden=$("#ad-drop").hidden=!app.ad;$("#ad-pick").textContent=app.ad?"Заменить":"Выбрать картинку";if(app.ad)view.src=`/ad.png?key=${encodeURIComponent(key)}&at=${app.ad}`;
 }
+// Paid orders: where to take them, what the program thinks of each and which clips did best.
+const away=(label,url,cls="quiet")=>{const a=node("a",label,cls);a.href=url;a.target="_blank";a.rel="noopener noreferrer";return a;},cash=n=>"$"+(Number.isInteger(n)?n:n.toFixed(2));
+function showAds(s){
+ const d=s.ads,list=$("#order-list"),sites=$("#order-sites"),file=$("#ad-file-links"),now=d.orders.filter(o=>o.now),some=s.accounts.some(a=>a.ad),act=(o,what,more={})=>wrap(async()=>{await api("/api/order",{what,id:o.id,...more});await showShare();});
+ $("#ad-state").textContent=d.file.length?`сдай ссылок: ${d.file.length}`:now.length?now.map(o=>o.name).join(", "):"";
+ $("#ad-hint").textContent=!some?"Включи «Под рекламу» в настройках аккаунта выше. Туда пойдут ролики с логотипом, остальные аккаунты останутся чистыми.":!d.orders.length?"Добавь заказ. Программа проверит условия и сама поставит логотип.":now.length?"":"Подходящего заказа сейчас нет.";
+ sites.replaceChildren();for(const x of d.sites){const row=node("div",null,"site");row.append(away(x.name,x.url),node("small",x.about));sites.append(row);}
+ file.replaceChildren();if(d.file.length)file.append(node("h3","Сдай ссылки"));
+ for(const x of d.file){
+  const line=node("div",null,"slot give"),text=node("span"),acts=node("div",null,"row"),late=x.order.minutes?` · за ${x.order.minutes>=120?Math.round(x.order.minutes/60)+" ч":x.order.minutes+" мин"} после выхода`:"";
+  text.append(node("b",x.title.replace(/\s*#\S+/g,"")),node("small",`${x.order.name} · @${x.name}${late}`));
+  if(x.url){const c=btn("Копировать");c.onclick=wrap(async()=>{await copy(x.url);status("Ссылка скопирована.");});acts.append(c);}
+  if(x.order.url)acts.append(away("Открыть заказ",x.order.url));
+  const done=btn("Сдал","go");done.onclick=wrap(async()=>{await api("/api/hand",{...ref(x),account:x.account,what:"filed"});await showShare();});acts.append(done);line.append(text,acts);file.append(line);
+ }
+ list.replaceChildren();
+ for(const o of d.orders){
+  const box=node("div",null,"account order"),head=node("div",null,"account-head"),name=node("div"),acts=node("div",null,"row"),facts=[o.rate?`${cash(o.rate)} за 1000`:"ставка не указана",o.cap?`до ${cash(o.cap)} за ролик`:"",o.minimum?`от ${short(o.minimum)} просмотров`:"",o.until?"до "+new Date(o.until+"T12:00").toLocaleDateString("ru",{day:"numeric",month:"short"}):""];
+  name.append(node("b",o.name),node("small",facts.filter(Boolean).join(" · ")),node("small",o.now?"Стоит в новых роликах":o.off?"На паузе":o.verdict==="no"?"Не беру":o.verdict==="ask"&&!o.fine?"Проверь условия":"Подходит, но есть выгоднее или нет аккаунта",o.verdict==="no"?"bad":""));
+  if(o.logo){const img=node("img");img.alt="";img.src=`/order/${o.id}.png?key=${encodeURIComponent(key)}&at=${o.logo}`;head.append(img);}
+  head.append(name);box.append(head);if(o.summary)box.append(node("p",o.summary,"fine"));
+  if(!(o.verdict==="ask"&&o.fine))for(const w of o.why)box.append(node("p",w,"fine"));
+  if(o.verdict==="ask"&&!o.fine){const ok=btn("Подходит","go");ok.onclick=wrap(async()=>{let more={};if(!o.rate){const v=prompt("Сколько долларов платят за 1000 просмотров?");if(v==null)return;more={rate:Number(v.replace(",","."))};}await api("/api/order",{what:"fine",id:o.id,...more});await showShare();});acts.append(ok);}
+  else if(o.verdict!=="no"){const pause=btn(o.off?"Включить":"Пауза"),first=btn(o.first?"Пусть решает программа":"Ставить этот");pause.onclick=act(o,"pause");first.onclick=act(o,"first");if(!o.off&&(o.first||!o.now))acts.append(first);acts.append(pause);}
+  if(o.url)acts.append(away("Открыть",o.url));
+  const drop=btn("Удалить");drop.onclick=()=>{if(confirm(`Удалить заказ «${o.name}»?`))act(o,"drop")();};acts.append(drop);box.append(acts);list.append(box);
+ }
+ $("#contest-box").hidden=!s.ads.file.length&&!d.rows.length&&!d.orders.length;const rows=$("#contest");rows.replaceChildren();
+ $("#contest-note").textContent=!d.rows.length?(s.zernio?s.views_problem||"Просмотров пока нет. Нажми «Обновить аккаунты и просмотры».":"Просмотры видны, когда подключена автопубликация Zernio."):(d.ad!=null&&d.plain!=null?`Обычный ролик с рекламой набирает ${short(d.ad)}, без неё ${short(d.plain)}`.replace(/\.?$/,". "):"Сравню с рекламой и без, когда наберётся по 5 роликов. ")+(d.money?`По условиям заказов выходит ${cash(d.money)}, если засчитают все просмотры.`:"");
+ d.rows.forEach((x,n)=>{const line=node("div",null,"slot"),text=node("span");text.append(node("b",`${n+1}. ${x.title.replace(/\s*#\S+/g,"")}`),node("small",[`${short(x.views)} просмотров`,x.ad?x.order?.name||"с рекламой":"без рекламы","@"+x.name,x.money?cash(x.money):""].filter(Boolean).join(" · ")));line.append(text);if(x.url)line.append(away("Открыть",x.url,""));rows.append(line);});
+}
+$("#order").onsubmit=wrap(async()=>{
+ const f=$("#order-logo").files[0],text=$("#order-text").value.trim();if(!text)throw Error("Вставь условия заказа.");if(!f)throw Error("Приложи логотип.");
+ const r=await waitJob((await api("/api/order",{text,url:$("#order-url").value.trim(),file:await send(f)})).job);
+ $("#order").reset();$("#order-box").open=false;await refresh();await showShare();
+ status(r.verdict==="no"?`«${r.name}» не беру. ${r.why[0]}`:r.verdict==="ask"?`«${r.name}»: проверь условия.`:`«${r.name}» подходит.`,r.verdict==="no");
+});
 // The choices of one account. TikTok forbids choosing for the author, so nothing is marked in advance.
 function tune(box,a,s){
  const more=node("details"),form=node("div",null,"grid"),set=change=>wrap(async()=>{await api("/api/account/set",{id:a.id,...change()});await showShare();});
@@ -604,7 +641,8 @@ function tune(box,a,s){
   pick.onchange=e=>{if(pick.value)send()(e);};more.open=!now.privacy;
  }
  flag("Под рекламу",a.ad,i=>set(()=>({ad:i.checked})));
- if(a.ad){const label=node("label","Платят за 1000 просмотров, $","field wide"),i=node("input");i.inputMode="decimal";i.maxLength=7;i.value=a.rate||"";i.placeholder="0.3";label.append(i);form.append(label);i.onchange=set(()=>({rate:Number(i.value.replace(",","."))||0}));}
+ if(a.ad&&a.order)form.append(node("p",`Сейчас ставлю «${a.order}».`,"fine wide"));
+ if(a.ad&&!a.order){const label=node("label","Платят за 1000 просмотров, $","field wide"),i=node("input");i.inputMode="decimal";i.maxLength=7;i.value=a.rate||"";i.placeholder="0.3";label.append(i);form.append(label);i.onchange=set(()=>({rate:Number(i.value.replace(",","."))||0}));}
  box.append(more);
 }
 $("#spread").onclick=wrap(async()=>{const r=await waitJob((await api("/api/spread",{seen:true,items:table.map(({account,episode,clip,when})=>({account,episode,clip,when}))})).job).finally(()=>showShare());status(r.notice||`В расписании ${clips(r.spread)}.`,!!r.notice);});

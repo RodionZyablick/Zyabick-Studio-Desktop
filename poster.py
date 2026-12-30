@@ -205,8 +205,8 @@ class Poster:
                 raise
 
     def views(self, link, since):
-        """(views of all posts of an account since that day, {post id: views}), or None when the plan has no statistics."""
-        total, posts, page = 0, {}, 1
+        """(views of all posts of an account since that day, [{id, url, text, at, views}]), or None when the plan has no statistics."""
+        total, posts, page = 0, [], 1
         while page <= 10:
             found = _request(self.key, 'GET', '/analytics?' + urlencode({'accountId': link, 'fromDate': since, 'limit': 100, 'page': page}))
             if found.get('hasAnalyticsAccess') is False:
@@ -215,8 +215,7 @@ class Poster:
                 n = (p.get('analytics') or {}).get('views')
                 if type(n) in (int, float) and n >= 0:
                     total += int(n)
-                    if p.get('latePostId') or p.get('_id'):
-                        posts[str(p.get('latePostId') or p['_id'])] = int(n)
+                    posts.append({'id': str(p.get('latePostId') or p.get('_id') or ''), 'url': p.get('platformPostUrl') or '', 'text': str(p.get('content') or '')[:300], 'at': str(p.get('publishedAt') or ''), 'views': int(n)})
             if page >= ((found.get('pagination') or {}).get('pages') or 1):
                 break
             page += 1
