@@ -73,7 +73,8 @@ def run(cmd, path=None, env=None, tell=None):
     try:
         return _run(cmd, path, env, tell)
     except Killed:
-        return _run(cmd, path, env, tell)
+        # The half of a file from the first time has to go: without -y FFmpeg leaves it and does not even complain.
+        return _run([cmd[0], '-y', *cmd[1:]] if '-nostdin' in cmd and '-y' not in cmd else cmd, path, env, tell)
 
 
 def _run(cmd, path=None, env=None, tell=None):
@@ -103,7 +104,7 @@ def _run(cmd, path=None, env=None, tell=None):
             errors.seek(0)
             if proc.returncode == -9:
                 raise Killed('Телефону не хватило памяти. Закрой другие приложения и попробуй снова.')
-            raise MediaCommandError(errors.read().decode('utf-8', errors='replace').strip()[-1800:] or 'Ошибка обработки видео.')
+            raise MediaCommandError(errors.read().decode('utf-8', errors='replace').strip()[-1800:] or f'FFmpeg остановился с кодом {proc.returncode}.')
     return out
 
 
@@ -667,10 +668,38 @@ def joints(source, vid, segments, lines, duration):
     return found
 
 
+# (threads of every decoder, threads of the filters, threads of the encoder, pictures it looks ahead). The second is for a phone that could not do the first.
+USUAL, LIGHT = (2, 2, 4, 15), (1, 1, 2, 10)
+
+
 def render(source, folder, segments, vid, audio, width, height, fps, crop, name, tell=lambda percent: None, moments=(), banner=None, joins=(), clean=None):
+    """One finished clip. A phone may have no memory for it: then once more, slower and with much less at a time."""
+    same = (source, folder, segments, vid, audio, width, height, fps, crop)
+    clean = clean if banner else None
+    try:
+        return _render(*same, name, tell, moments, banner, joins, clean, USUAL)
+    except MediaCommandError as e:
+        if 'no space left' in str(e).lower():
+            raise
+        first = e
+    try:
+        if not clean:
+            return _render(*same, name, tell, moments, banner, joins, None, LIGHT)
+        # Two files one after the other instead of both at once.
+        _render(*same, clean, tell, moments, None, joins, None, LIGHT)
+        _run([binary('ffmpeg'), '-v', 'error', '-nostdin', '-y', '-threads', '1', '-i', clean, *banner_input(banner), '-filter_complex', banner_graph('0:v', 1, banner, 'null'), '-map', '[v]', '-map', '0:a',
+              '-map_metadata', '-1', *_picture(LIGHT), '-c:a', 'copy', '-movflags', '+faststart', name], folder)
+    except MediaCommandError as e:
+        raise type(e)(str(e) if str(e) == str(first) else f'{e}\nПервая попытка: {first}') from None
+
+
+def _picture(load):
+    return ['-c:v', 'libx264', '-preset', 'fast', '-crf', '19', '-threads', str(load[2]), '-rc-lookahead', str(load[3]), '-pix_fmt', 'yuv420p']
+
+
+def _render(source, folder, segments, vid, audio, width, height, fps, crop, name, tell, moments, banner, joins, clean, load):
     """Cut, join and burn Short.ass in one pass: faster than three encodes, and nothing is lost between them.
     clean: a second file, the same clip without the banner."""
-    clean = clean if banner else None
     inputs, chains = [], []
     joins = list(joins) or [(0, 0)] * (len(segments) - 1)
     for n, (start, length) in enumerate(segments):
@@ -678,7 +707,7 @@ def render(source, folder, segments, vid, audio, width, height, fps, crop, name,
         # What the neighbours share: sound on both sides of a join, pictures of a dissolve.
         (before, melt), (after, melted) = joins[n - 1] if n else (0, 0), joins[n] if n < len(joins) else (0, 0)
         ahead, behind = min(round(melt / 2 * fps), round(early * fps)), round(melted / 2 * fps)
-        inputs += ['-ss', f'{start - early:.6f}', '-t', f'{early + length + 1:.6f}', '-i', str(source)]
+        inputs += ['-threads', str(load[0]), '-ss', f'{start - early:.6f}', '-t', f'{early + length + 1:.6f}', '-i', str(source)]
         chains.append(f'[{n}:{vid}]{framing(width, height, crop)},setsar=1,fps={fps}:start_time=0,trim=start_frame={round(early * fps) - ahead},tpad=stop_mode=clone:stop_duration=2,'
                       f'setpts=PTS-STARTPTS,trim=end_frame={round(length * fps) + ahead + behind},setpts=PTS-STARTPTS,settb=1/{fps}[v{n}]')
         sound = f'[{n}:{audio}]aresample=48000:async=1:first_pts=0,atrim=start_sample={round((early - before) * 48000)},asetpts=PTS-STARTPTS,' if audio is not None else 'anullsrc=r=48000:cl=stereo,'
@@ -710,10 +739,10 @@ def render(source, folder, segments, vid, audio, width, height, fps, crop, name,
     if clean:
         chains[-2] = chains[-2].replace('anull[a]', 'asplit[a][same]')
     out = lambda video, sound, file: ['-map', video, '-map', sound,
-         '-map_metadata', '-1', '-map_chapters', '-1', '-c:v', 'libx264', '-preset', 'fast', '-crf', '19', '-threads', '4', '-pix_fmt', 'yuv420p',
+         '-map_metadata', '-1', '-map_chapters', '-1', *_picture(load),
          '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', file]
-    run([binary('ffmpeg'), '-v', 'error', '-nostdin', '-progress', 'pipe:1', *inputs, '-filter_complex', ';'.join(chains),
-         *out('[v]', '[a]', name), *(out('[clean]', '[same]', clean) if clean else [])], folder, tell=progress)
+    _run([binary('ffmpeg'), '-v', 'error', '-nostdin', '-y', '-progress', 'pipe:1', '-filter_complex_threads', str(load[1]), *inputs, '-filter_complex', ';'.join(chains),
+         *out('[v]', '[a]', name), *(out('[clean]', '[same]', clean) if clean else [])], folder, None, progress)
 
 
 def cut(source, output, target=44, start=None, mode='fit', keep_audio=True, width=1080, inform=print, speech=(), segments=None, height=None, fps=30):

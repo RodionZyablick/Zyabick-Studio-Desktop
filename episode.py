@@ -534,8 +534,10 @@ def make_clip(p,source,folder,number,plan,used,trends,write,progress):
         if isinstance(exc,OSError) and exc.errno==errno.ENOSPC or isinstance(exc,autocut.MediaCommandError) and 'no space left' in str(exc).lower():
             reason='Недостаточно места для экспорта. Освободи место и повтори.'
         else:
-            reason=f'Не удалось {stage}. Проверь исходник, доступ к папке и свободное место.'
-        return {**row,'state':'failed','reason':reason}
+            # The real cause: without it nobody can help. The last line of FFmpeg says most.
+            why=str(exc) if isinstance(exc,autocut.Killed) else (str(exc).strip().splitlines() or [type(exc).__name__])[-1]
+            reason=f'Не удалось {stage}. Причина: {why[:300]}'
+        return {**row,'state':'failed','reason':reason,'error':f'{type(exc).__name__}: {exc}'[-1500:]}
 
 UNVOICED='Short_Unvoiced.mp4'
 

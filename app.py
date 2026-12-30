@@ -10,7 +10,7 @@ import argparse, hmac, json, math, os, re, secrets, shutil, stat, subprocess, sy
 import asr, autocut, episode, growth, journal, mind, poster, studio, styles, titles, trends, writer, youtube, batch_upload, schedule_release
 from upload_private import selected_channel
 
-VERSION = '1.9.0'
+VERSION = '1.9.1'
 HOME = Path(__file__).resolve().parent
 UI = HOME / 'ui'
 ASSETS = {'/':'index.html','/cat.svg':'cat.svg','/app.js':'app.js','/style.css':'style.css'}
@@ -254,7 +254,7 @@ class Desk:
         rows=data['results']
         self.journal.add('montage',job=label,seconds=seconds,stages=stages,notice=result.get('notice'),episode=result['episode'],work=data.get('title'),file=data.get('source'),length=data.get('source_seconds'),
             wanted=data.get('wanted'),clips=result.get('count',0),planned=result.get('planned'),songs=data.get('songs'),
-            failed=[[x['folder'],x.get('reason')] for x in rows if x['state'] in ('failed','needs_subtitles')],
+            failed=[[x['folder'],x.get('reason'),x.get('error')] for x in rows if x['state'] in ('failed','needs_subtitles')],
             picked=[[x['folder'],round(x['window']['score'],1),x.get('source_spans')] for x in rows if x.get('window')])
     def told(self,action,b,error=None):
         """Every button of the interface goes through here."""
