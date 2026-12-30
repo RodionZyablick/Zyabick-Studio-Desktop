@@ -83,7 +83,9 @@ def deal(rows, accounts, handed, each, today):
     gone = {p: [x for x in handed if x['place'] == p and not x.get('skip')] for p in PLACES}
     refused = {(x['account'], x['episode'], x['clip']) for x in handed if x.get('skip')}
     room = {a['id']: each - sum(x['account'] == a['id'] and x['day'] == today and not x.get('skip') for x in handed) for a in accounts}
-    fits = lambda a, x: not a.get('theme') or a['theme'] in ('work:' + titles._key(x['work']), 'mood:' + (x.get('mood') or ''))
+    # The rules of TikTok forbid programs to publish a clip with a logo; an ad does not go next to the author's own banner.
+    bare = lambda a: a.get('ad') or a.get('link') and a['place'] == 'tiktok'
+    fits = lambda a, x: not (x.get('banner') and bare(a)) and (not a.get('theme') or a['theme'] in ('work:' + titles._key(x['work']), 'mood:' + (x.get('mood') or '')))
     pool = order([x for x in rows if x['mark'] != -1])
     for some in ([a for a in accounts if a.get('theme')], [a for a in accounts if not a.get('theme')]):
         live = list(some)
@@ -98,6 +100,44 @@ def deal(rows, accounts, handed, each, today):
                 result[a['id']].append(one)
                 known.append(one)
     return result
+
+
+SOON = timedelta(minutes=15)
+
+
+def moments(day, each, place, now, taken=()):
+    """Free publishing times of one account on a day, 10:00 to 22:00. Accounts come out a few minutes apart, `place` is the number of the account."""
+    found = []
+    for n in range(each):
+        local = datetime(day.year, day.month, day.day, 10) + timedelta(minutes=round(720 * (n + .5) / each) + place * 7 % 60)
+        moment = local.replace(tzinfo=now.tzinfo) if now.tzinfo is timezone.utc else local.astimezone()
+        if moment >= now + SOON and all(abs(moment - t) >= timedelta(minutes=20) for t in taken):
+            found.append(moment)
+    return found
+
+
+def timetable(rows, accounts, handed, each, days, now):
+    """Clips of the coming days with their times: [{…item, 'account', 'day', 'when'}]. What does not fit into today waits for tomorrow."""
+    plan = []
+    for n in range(days):
+        day = (now + timedelta(days=n)).date()
+        given = deal(rows, accounts, [*handed, *plan], each, str(day))
+        for k, a in enumerate(accounts):
+            taken = [datetime.fromisoformat(x['when'].replace('Z', '+00:00')) for x in handed if x['account'] == a['id'] and x.get('when')]
+            for x, when in zip(given[a['id']], moments(day, each, k, now, taken)):
+                plan.append({**x, 'account': a['id'], 'place': a['place'], 'day': str(day), 'when': when.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')})
+    return plan
+
+
+def reactions(videos, usual, published, now=None, most=10):
+    """(what people watched, what they did not), as lines for Gemini. Whatever the anime, the channel itself shows what works."""
+    now = now or datetime.now(timezone.utc)
+    if not usual:
+        return [], []
+    said = {x.get('video_id'): x.get('text') or '' for x in published}
+    old = sorted(((v['views'] / usual, v) for v in videos if v.get('at') and (now - datetime.fromisoformat(v['at'].replace('Z', '+00:00'))).days >= 2), key=lambda x: -x[0])
+    line = lambda share, v: f"{v['views']} просмотров, в {share:.1f} раза от обычного: «{_plain(v['title'])}»" + (' Реплики: ' + said[v['id']] if said.get(v['id']) else '')
+    return [line(*x) for x in old if x[0] >= 1.5][:most], [line(*x) for x in old[::-1] if x[0] <= .5][:most]
 
 
 SIGNS = {'question': ('с вопросом', lambda t: '?' in t), 'shout': ('с восклицанием', lambda t: '!' in t), 'caps': ('капсом', lambda t: t.upper() == t and t.lower() != t),

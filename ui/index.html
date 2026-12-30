@@ -84,7 +84,24 @@
 <div class="head"><h1>TikTok и Reels</h1><button type="button" class="quiet" data-view="plan">Назад</button></div>
 <p class="fine" id="share-hint"></p>
 <div class="amount per-day" id="each-box"><span>В день на аккаунт</span><div class="numbers-row" id="each"></div></div>
+<div id="auto-share" hidden>
+<div class="amount per-day"><span>Разложить на дней</span><div class="numbers-row" id="ahead"></div></div>
+<details id="table-box"><summary id="table-head"></summary><div id="table"></div></details>
+<p class="fine" id="consent">Нажимая кнопку, ты подтверждаешь, что посмотрел ролики и согласен их выложить. Для TikTok это ещё и согласие с <a href="https://www.tiktok.com/legal/page/global/music-usage-confirmation/en" target="_blank" rel="noopener noreferrer">правилами использования музыки</a>.</p>
+<button type="button" class="go wide" id="spread" data-lock></button>
+<details id="waiting-box" hidden><summary id="waiting-head"></summary><div id="waiting"></div></details>
+</div>
 <div id="share-list"></div>
+<button type="button" class="quiet" id="sync" data-lock hidden>Обновить аккаунты и просмотры</button>
+<details id="ad-box" hidden><summary>Рекламный баннер</summary><div class="card banner"><p class="fine">Для аккаунтов с пометкой «Под рекламу». В ролики для YouTube он не попадёт: там чужая реклама запрещена.</p><img id="ad-view" alt="Рекламный баннер" hidden><div class="row"><button type="button" id="ad-pick" class="quiet" data-lock>Выбрать картинку</button><button type="button" id="ad-drop" class="quiet" data-lock hidden>Убрать</button></div><input id="ad-file" type="file" accept="image/*" hidden></div></details>
+<details id="zernio-box"><summary>Автопубликация<small id="zernio-state"></small></summary>
+<form class="card" id="zernio">
+<p id="zernio-note"></p>
+<ol id="zernio-steps"><li>Зарегистрируйся на <a href="https://zernio.com" target="_blank" rel="noopener noreferrer">zernio.com</a> и подключи там TikTok и Instagram. Для Instagram нужен профессиональный аккаунт, это бесплатно.</li><li>Создай ключ в разделе API Keys.</li><li>Вставь ключ сюда. Он хранится только на этом устройстве.</li></ol>
+<label class="field" id="zernio-field">Ключ<input id="zernio-key" type="password" autocomplete="off" maxlength="512"></label>
+<button class="go" id="zernio-go" data-lock>Подключить</button>
+<p class="fine">Готовые ролики и их тексты уходят на сервер Zernio, оттуда в TikTok и Instagram. Паролей программа не видит. По данным сервиса, 2 аккаунта бесплатны, дальше платно.</p>
+</form></details>
 <details id="add-account"><summary>Добавить аккаунт</summary><form id="account" class="grid">
 <label class="field">Площадка<select id="acc-place"><option value="tiktok">TikTok</option><option value="instagram">Instagram Reels</option></select></label>
 <label class="field">Имя аккаунта<input id="acc-name" maxlength="60" autocomplete="off" autocapitalize="off" placeholder="zyablick"></label>

@@ -3,14 +3,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import urlsplit, parse_qs, unquote
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from importlib.util import find_spec
 import argparse, hmac, json, math, os, re, secrets, shutil, stat, subprocess, sys, threading, time, webbrowser
 
-import asr, autocut, episode, growth, journal, mind, studio, styles, titles, trends, writer, youtube, batch_upload, schedule_release
+import asr, autocut, episode, growth, journal, mind, poster, studio, styles, titles, trends, writer, youtube, batch_upload, schedule_release
 from upload_private import selected_channel
 
-VERSION = '1.8.1'
+VERSION = '1.9.0'
 HOME = Path(__file__).resolve().parent
 UI = HOME / 'ui'
 ASSETS = {'/':'index.html','/cat.svg':'cat.svg','/app.js':'app.js','/style.css':'style.css'}
@@ -22,10 +22,10 @@ VIDEO = frozenset('.mp4 .mkv .mov .avi .m4v .webm .ts'.split())
 VOICE = frozenset('.webm .mp4 .m4a .mp3 .wav .ogg .opus .aac'.split())
 PICTURE = frozenset('.png .jpg .jpeg .webp'.split())
 EXT = VIDEO | VOICE | PICTURE | {'.srt','.json'}
-MEDIA = {'Short_Final.mp4':'video/mp4','Short_Clean.mp4':'video/mp4','Short.srt':'application/x-subrip','YouTube.txt':'text/plain; charset=utf-8',
+MEDIA = {'Short_Final.mp4':'video/mp4','Short_Clean.mp4':'video/mp4','Short_Ad.mp4':'video/mp4','Short.srt':'application/x-subrip','YouTube.txt':'text/plain; charset=utf-8',
          'YouTube.json':'application/json'}
 GB = 1024**3
-SETTINGS = {'save':True,'auto':False,'mode':'schedule','times':['12:00','16:00','20:00'],'kids':None,'synthetic':None,'font':studio.CAPS,'opening':'line','headline':True,'limit':8,'energy':'soft','banner':True,'probe':True,'review':False,'goal':growth.GOAL,'accounts':[],'each':3}
+SETTINGS = {'save':True,'auto':False,'mode':'schedule','times':['12:00','16:00','20:00'],'kids':None,'synthetic':None,'font':studio.CAPS,'opening':'line','headline':True,'limit':8,'energy':'soft','banner':True,'probe':True,'review':False,'goal':growth.GOAL,'accounts':[],'each':3,'ahead':1}
 MAX_SRT_BYTES = 32*1024**2
 
 def adjacent_srt(video):
@@ -88,6 +88,7 @@ class Desk:
         self.trends=trends.Trends(self.root,self.account)
         self.writer=writer.Writer(self.root)
         self.mind=mind.Mind(self.root)
+        self.poster=poster.Poster(self.root)
         self.unfinished='';self.briefs={};self.covers=threading.Semaphore(2)
         self.journal=journal.Journal(self.root)
         self.speech=asr.Speech(self.root/'.speech')
@@ -154,7 +155,7 @@ class Desk:
 
     def state(self):
         with self.lock:
-            return {'settings':self.settings,'banner':self.banner.stat().st_mtime_ns if self.banner.is_file() else 0,'vidiq':bool(self.trends.key),'writer':bool(self.writer.key),'gemini':bool(self.mind.key),'unfinished':self.unfinished,'fonts':{k:v.family for k,v in self.fonts.items()},
+            return {'settings':self.settings,'banner':self.banner.stat().st_mtime_ns if self.banner.is_file() else 0,'vidiq':bool(self.trends.key),'writer':bool(self.writer.key),'gemini':bool(self.mind.key),'zernio':bool(self.poster.key),'ad':self.ad.stat().st_mtime_ns if self.ad.is_file() else 0,'unfinished':self.unfinished,'fonts':{k:v.family for k,v in self.fonts.items()},
                     'speech':{'ready':self.speech.ready(),'possible':self.speech.possible(),'size':self.speech.download_size()},'youtube':self.account.channel,'manage':self.account.manage,'alerts':self.alerts[-5:],'dependencies':self.dep(),'active':self.active,'can_stop':self.can_stop,'jobs':self.jobs.copy(),
                     'queues':[x.name for x in sorted(self.root.glob('Episode_*'),reverse=True) if EP.fullmatch(x.name) and (x/'queue.json').is_file()][:80],
                     'channel':{'id':self.channel['id'],'title':self.channel['snippet']['title'],'can_schedule':self.can_schedule} if self.channel else None}
@@ -340,13 +341,14 @@ class Desk:
             if subtitle_source=='adjacent' and adjacent_srt(src[0])!=srt[0]:
                 raise ValueError('SRT рядом с видео недоступен. Выбери другой файл субтитров.')
             report=self.stoppable(report)
+            self.keep_up(report)
             ident=episode.fingerprint(src[0]);shown=self.shown().get(ident,[]) if fresh else []
             if shown:report('Эта серия уже была, ищу новые моменты')
             words=episode.fingerprint(srt[0]) if srt else 'own' if self.speech.ready() else 'other'
             missed=[]
             def scout(vid,duration,cues):
-                marks=self.taste()['marks'].values()
-                seen=self.mind.watch(src[0],vid,duration,cues,src[1],work,[x['text'] for x in marks if x['mark']>0],[x['text'] for x in marks if x['mark']<0],self.own_best())
+                marks=self.taste()['marks'].values();hits,flops=self.reactions()
+                seen=self.mind.watch(src[0],vid,duration,cues,src[1],work,[x['text'] for x in marks if x['mark']>0],[x['text'] for x in marks if x['mark']<0],self.own_best(),hits,flops)
                 if not seen:missed.append('Моменты выбраны без Gemini. '+self.mind.problem)
                 return seen
             def texts(name):
@@ -361,7 +363,7 @@ class Desk:
                 opening=self.settings['opening'],top=self.settings['headline'],takes=takes,skip=skip,shown=shown,
                 energy=self.settings['energy'],banner=self.banner if self.settings['banner'] and self.banner.is_file() else None,
                 songs=cut,heard=[x for k,x in self.heard().get(key_,{}).items() if k!=ident],known=self.known(ident,words),scout=scout if self.mind.key else None,marks=self.examples(),
-                info=info,texts=texts,choose=choose,planned=planned,about=about,clean=any(a['place']=='tiktok' for a in self.settings['accounts']))
+                info=info,texts=texts,choose=choose,planned=planned,about=about,clean=any(a['place']=='tiktok' or a.get('ad') for a in self.settings['accounts']))
             except autocut.Cancelled:self.stopped(dest,ident)
             finally:self.hear(key_,ident,dest)
             self.unstoppable()
@@ -455,25 +457,42 @@ class Desk:
     def stats(self,b):
         if not self.account.channel:raise ValueError('Сначала подключи канал YouTube.')
         def run(report):
-            videos=trends.channel(self.account);found=trends.digest(videos)
-            with self.lock:
-                known=self.taste();known['views']=[]
-                now=datetime.now().astimezone()
-                for v in videos:
-                    if found['usual'] and v['id'] in known['clips'] and (now-datetime.fromisoformat(v['at'].replace('Z','+00:00'))).days>=2:
-                        share=v['views']/found['usual']
-                        if share>=1.5 or share<=.5:known['views'].append({'mark':.5 if share>1 else -.5,'features':known['clips'][v['id']]})
-                known['learned']=len(known['views'])
-                episode.write_json(self.root/'.taste.json',known)
-            have=self.growth();stamp=now.isoformat(timespec='seconds');counts=have.get('counts',[]);total=trends.counter(self.account)
-            if total is not None:counts=[*(x for x in counts if x['at'][:10]!=stamp[:10]),{'at':stamp,'views':total}][-90:]
-            report('Смотрю удержание')
-            exact=kept=None;problem='';found['burst']=growth.burst(videos)
-            try:exact,kept=trends.analytics(self.account)
-            except ValueError as e:problem=str(e)
-            episode.write_json(self.root/'.growth.json',{'at':stamp,'videos':videos,'found':found,'lessons':growth.lessons(videos),'counts':counts,'exact':exact,'kept':kept,'kept_problem':problem,'learned':len(known['views'])})
+            self.study(report)
             return {'stats':self.growing()}
         return self.new_job('Смотрю статистику канала',run)
+    def study(self,report):
+        """Read the channel again and learn from its views."""
+        videos=trends.channel(self.account);found=trends.digest(videos)
+        with self.lock:
+            known=self.taste();known['views']=[]
+            now=datetime.now().astimezone()
+            for v in videos:
+                if found['usual'] and v['id'] in known['clips'] and (now-datetime.fromisoformat(v['at'].replace('Z','+00:00'))).days>=2:
+                    share=v['views']/found['usual']
+                    if share>=1.5 or share<=.5:known['views'].append({'mark':.5 if share>1 else -.5,'features':known['clips'][v['id']]})
+            known['learned']=len(known['views'])
+            episode.write_json(self.root/'.taste.json',known)
+        have=self.growth();stamp=now.isoformat(timespec='seconds');counts=have.get('counts',[]);total=trends.counter(self.account)
+        if total is not None:counts=[*(x for x in counts if x['at'][:10]!=stamp[:10]),{'at':stamp,'views':total}][-90:]
+        report('Смотрю удержание')
+        exact=kept=None;problem='';found['burst']=growth.burst(videos)
+        try:exact,kept=trends.analytics(self.account)
+        except ValueError as e:problem=str(e)
+        episode.write_json(self.root/'.growth.json',{'at':stamp,'videos':videos,'found':found,'lessons':growth.lessons(videos),'counts':counts,'exact':exact,'kept':kept,'kept_problem':problem,'learned':len(known['views'])})
+    def keep_up(self,report):
+        """The channel teaches the choice of moments without a button: its numbers are read again before a montage, once a day."""
+        if not self.account.channel:return
+        try:
+            if datetime.now().astimezone()-datetime.fromisoformat(self.growth()['at'])<timedelta(days=1):return
+        except (KeyError,ValueError,TypeError):pass
+        report('Смотрю, что зашло на канале')
+        try:self.study(report)
+        except autocut.Cancelled:raise
+        except Exception as e:self.journal.error('Просмотры канала',e)
+    def reactions(self):
+        have=self.growth()
+        try:return growth.reactions(have['videos'],have['found']['usual'],self.published())
+        except (KeyError,TypeError,ValueError):return [],[]
 
     # A montage can be stopped until its clips begin to leave the program.
     def stoppable(self,report):
@@ -637,7 +656,7 @@ class Desk:
         except (OSError,ValueError,TypeError):return []
     def note_published(self,folder,video,meta):
         data=read_json(folder.parent/'queue.json');row=next(x for x in data['results'] if x['folder']==folder.name)
-        one={**self.item(folder.parent,data,row,{}),'video_id':video,'title':meta['title'],'at':datetime.now().astimezone().isoformat(timespec='seconds')}
+        one={**self.item(folder.parent,data,row,{}),'video_id':video,'title':meta['title'],'text':' '.join(str(x[2]) for x in (meta.get('lines') or [])[:4])[:200],'at':datetime.now().astimezone().isoformat(timespec='seconds')}
         with self.lock:episode.write_json(self.root/'.history.json',[*(x for x in self.published() if x.get('video_id')!=video),one][-3000:])
     def catch_up(self):
         """Clips sent before 1.7.0 join the history once."""
@@ -751,11 +770,180 @@ class Desk:
             x.update(text=growth.caption(meta),banner=self.for_place(self.root/x['episode']/x['clip'],'tiktok')[1])
         handed=self.handed();today=str(datetime.now().astimezone().date())
         blocked=lambda x:titles._key(x['work']) in shut or (x.get('check') or {}).get('state','ok')!='ok'
-        dealt=growth.deal([x for x in rows if not blocked(x)],self.settings['accounts'],handed,self.settings['each'],today)
-        return {'accounts':[{**a,'clips':dealt[a['id']],'today':sum(x['account']==a['id'] and x['day']==today and not x.get('skip') for x in handed),'all':sum(x['account']==a['id'] and not x.get('skip') for x in handed)} for a in self.settings['accounts']],
-                'each':self.settings['each'],'works':sorted({x['work'] for x in rows if x['work']}),'moods':sorted(moods,key=lambda k:-moods[k]),'recent':[{k:x.get(k) for k in ('account','name','place','episode','clip','title','day')} for x in handed if not x.get('skip')][:-31:-1]}
+        rows=[x for x in rows if not blocked(x)];every=self.settings['accounts'];byself=[a for a in every if self.holds(a)=='']
+        table=growth.timetable(rows,byself,handed,self.settings['each'],self.settings['ahead'],datetime.now().astimezone())
+        dealt=growth.deal(rows,[a for a in every if not (self.poster.key and a.get('link')) or a.get('ad') and a['place']=='tiktok'],[*handed,*table],self.settings['each'],today)
+        count=lambda a,test:sum(x['account']==a['id'] and not x.get('skip') and test(x) for x in handed);views=self.views();out=[x for x in handed if not x.get('skip')]
+        show=lambda x:{k:x.get(k) for k in ('account','name','place','episode','clip','title','day','when','state','url','text')}
+        def card(a):
+            seen=views.get('accounts',{}).get(a['id']);made=[x for x in dealt.get(a['id'],[])]
+            if a.get('ad'):made=[{**x,'ad':self.has_ad(x)} for x in made]
+            return {**a,'holds':self.holds(a),'clips':made,'today':count(a,lambda x:x['day']==today),'all':count(a,lambda x:True),'views':seen,
+                    'money':round(seen*a.get('rate',0)/1000,2) if seen is not None and a.get('ad') and a.get('rate') else None}
+        texts={(x['episode'],x['clip']):x for x in rows}
+        return {'accounts':[card(a) for a in every],'zernio':bool(self.poster.key),'ahead':self.settings['ahead'],'views_at':views.get('at'),'views_problem':views.get('problem',''),
+                'timetable':[{**{k:x[k] for k in ('account','episode','clip','day','when','work')},'title':texts[x['episode'],x['clip']]['title'],
+                              'file':self.for_place(self.root/x['episode']/x['clip'],x['place'])[0]} for x in table],
+                'waiting':sorted((show(x) for x in out if x.get('state') in ('sending','scheduled')),key=lambda x:x['when']),
+                'each':self.settings['each'],'works':sorted({x['work'] for x in rows if x['work']}),'moods':sorted(moods,key=lambda k:-moods[k]),'recent':[show(x) for x in out if x.get('state') not in ('sending','scheduled')][:-31:-1]}
+
+    # Publishing through the service: the author looks through the timetable once, then the clips come out without the phone.
+    def holds(self,a):
+        """Why an account does not publish by itself, '' when it does."""
+        if not self.poster.key or not a.get('link'):return 'Выкладываешь сам'
+        if a.get('off'):return 'Вход в аккаунт слетел. Подключи его заново на сайте Zernio.'
+        if a['place']=='tiktok':
+            # The rules of TikTok do not let programs publish clips with a logo or an ad on them.
+            if a.get('ad'):return 'Рекламу в TikTok программам выкладывать нельзя, поэтому открой ролик сам и включи в TikTok «Раскрытие коммерческого контента».'
+            if not (a.get('tik') or {}).get('privacy'):return 'Выбери, кто увидит ролики.'
+        if a.get('ad') and not self.ad.is_file():return 'Добавь рекламный баннер.'
+        return ''
+    def zernio(self,b):
+        if self.active:raise ValueError('Дождись завершения текущей задачи.')
+        key=as_str(b.get('key',''),512)
+        if key:self.link(self.poster.connect(key))
+        else:
+            if any(x.get('state')=='sending' for x in self.handed()):raise ValueError('Ролик ещё отправляется. Попробуй через несколько минут.')
+            self.poster.disconnect()
+    def sync(self,b):
+        """Look at the accounts and their views again."""
+        if not self.poster.key:raise ValueError('Сначала подключи Zernio.')
+        def run(report):
+            self.link(self.poster.accounts());report('Смотрю просмотры');self.check_posts();self.look_at_views()
+            return {'accounts':sum(bool(a.get('link')) for a in self.settings['accounts'])}
+        return self.new_job('Смотрю аккаунты…',run)
+    def link(self,found):
+        """The accounts of the service join the list by themselves; those added by hand are recognised by name."""
+        mine=[dict(a) for a in self.settings['accounts']];ids={x['link'] for x in found}
+        for a in mine:
+            if a.get('link') and a['link'] not in ids:a.pop('link');a.pop('off',None)
+        for x in found:
+            a=next((a for a in mine if a.get('link')==x['link']),None) or next((a for a in mine if not a.get('link') and (a['place'],a['name'].casefold())==(x['place'],x['name'].casefold())),None)
+            if a is None:
+                if len(mine)>=20:break
+                a={'id':secrets.token_hex(4),'theme':'','about':''};mine.append(a)
+            a.update(x)
+            if a['place']=='tiktok' and not a['off']:
+                try:a.update(self.poster.options(a['link']))
+                except poster.PosterError as e:self.journal.error('Настройки TikTok',e)
+        self.set_accounts(mine)
+    def tune(self,b):
+        """The author's own choices for an account. TikTok wants them made by a person: nothing is chosen in advance."""
+        accounts=[dict(a) for a in self.settings['accounts']];a=next((a for a in accounts if a['id']==b.get('id')),None)
+        if a is None:raise ValueError('Аккаунт не найден.')
+        if 'privacy' in b:
+            if a['place']!='tiktok' or b['privacy'] not in a.get('levels',[]):raise ValueError('Выбери, кто увидит ролики.')
+            a['tik']={'privacy':b['privacy'],**{k:b.get(k) is True and k in a.get('may',[]) for k in ('comment','duet','stitch')}}
+        if 'ad' in b:
+            if type(b['ad'])!=bool:raise ValueError('Неизвестная настройка.')
+            a['ad']=b['ad']
+        if 'rate' in b:
+            if type(b['rate']) not in (int,float) or not 0<=b['rate']<=1000:raise ValueError('Ставка — это доллары за 1000 просмотров.')
+            a['rate']=round(float(b['rate']),3)
+        self.set_accounts(accounts)
+    def ad_base(self,folder):
+        name,own=self.for_place(folder,'tiktok')
+        if own:raise ValueError('На этом ролике уже есть твой баннер, рекламу поверх не ставлю.')
+        return name
+    def has_ad(self,x):
+        folder=self.root/x['episode']/x['clip'];ad=folder/episode.AD
+        try:return ad.stat().st_mtime>max((folder/self.ad_base(folder)).stat().st_mtime,self.ad.stat().st_mtime)
+        except (OSError,ValueError):return False
+    def make_ad(self,b):
+        q=self.clip(b.get('episode'),b.get('clip'))
+        if not self.ad.is_file():raise ValueError('Сначала добавь рекламный баннер.')
+        def run(report):
+            episode.put_ad(q,self.ad_base(q),self.ad)
+            return {'ad':True}
+        return self.new_job('Ставлю рекламный баннер…',run)
+    def note_handed(self,one):
+        """Write a line about a clip on another platform in place of the old one."""
+        with self.lock:
+            episode.write_json(self.root/'.handed.json',[*(x for x in self.handed() if (x['account'],x['episode'],x['clip'])!=(one['account'],one['episode'],one['clip'])),one][-5000:])
+    def forget_handed(self,one):
+        with self.lock:episode.write_json(self.root/'.handed.json',[x for x in self.handed() if (x['account'],x['episode'],x['clip'])!=(one['account'],one['episode'],one['clip'])])
+    def spread_out(self,b):
+        """Send exactly the timetable that the author has looked through."""
+        if b.get('seen') is not True:raise ValueError('Сначала посмотри ролики и подтверди публикацию.')
+        items=b.get('items');now=datetime.now().astimezone();accounts={a['id']:a for a in self.settings['accounts']};ready=[];used={(x['place'],x['episode'],x['clip']) for x in self.handed() if not x.get('skip')}
+        if self.settings['synthetic'] is None:raise ValueError('Ответь на вопрос об ИИ на вкладке «Канал», площадки тоже его задают.')
+        if not isinstance(items,list) or not 1<=len(items)<=200:raise ValueError('Нечего публиковать.')
+        for x in items:
+            a=accounts.get(x.get('account')) if isinstance(x,dict) else None
+            if a is None:raise ValueError('Аккаунт не найден.')
+            if self.holds(a):raise ValueError(f'@{a["name"]}: {self.holds(a)}')
+            q=self.clip(x.get('episode'),x.get('clip'))
+            if read_json(q.parent/'queue.json').get('privacy')!='local_only':raise ValueError('Демо не публикуется.')
+            try:when=datetime.fromisoformat(as_str(x.get('when'),40).replace('Z','+00:00'))
+            except ValueError:raise ValueError('Неверное время публикации.') from None
+            if when.tzinfo is None or when>now+timedelta(days=30):raise ValueError('Неверное время публикации.')
+            if when<now:raise ValueError('Время первого ролика уже прошло. Открой расписание заново.')
+            if (a['place'],q.parent.name,q.name) in used:raise ValueError('Этот ролик там уже есть. Открой расписание заново.')
+            used.add((a['place'],q.parent.name,q.name))
+            if (a.get('ad') or a['place']=='tiktok') and self.for_place(q,'tiktok')[1]:raise ValueError('На одном из роликов уже есть твой баннер. Открой расписание заново.')
+            ready.append((a,q,when))
+        def run(report):
+            sent={};done=0;bad=[]
+            for n,(a,q,when) in enumerate(sorted(ready,key=lambda x:x[2]),1):
+                name=f'Отправляю {n} из {len(ready)}';report(name)
+                one=None
+                try:
+                    if a.get('ad'):episode.put_ad(q,self.ad_base(q),self.ad);file=q/episode.AD
+                    else:file=q/self.for_place(q,a['place'])[0]
+                    if file not in sent:sent[file]=self.poster.upload(file,lambda percent:report(f'{name} · {percent}%'))
+                    meta=read_json(q/'YouTube.json');data=read_json(q.parent/'queue.json');row=next(x for x in data['results'] if x['folder']==q.name)
+                    late=max(when,datetime.now().astimezone()+timedelta(minutes=5))
+                    one={**self.item(q.parent,data,row,{}),'account':a['id'],'name':a['name'],'place':a['place'],'title':meta['title'],'day':str(late.astimezone().date()),'at':datetime.now().astimezone().isoformat(timespec='seconds'),
+                         'when':late.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),'state':'sending','key':secrets.token_hex(16)}
+                    self.note_handed(one)
+                    ident=self.poster.post(a,sent[file],('Реклама\n' if a.get('ad') else '')+growth.caption(meta),one['when'],one['key'],self.settings['synthetic'])
+                    self.note_handed({**one,'state':'scheduled','post':ident});done+=1
+                except poster.Unsure as e:bad.append(str(e));break   # The line stays: check_posts finds out what has happened.
+                except (poster.PosterError,ValueError,OSError,KeyError) as e:
+                    if one:self.forget_handed(one)
+                    bad.append(f'@{a["name"]}: {public_error(e)}');self.journal.error('Публикация в '+growth.PLACES[a['place']],e)
+                    if getattr(e,'fatal',False):break
+                except BaseException:
+                    if one:self.forget_handed(one)
+                    raise
+            if not done:raise ValueError(bad[0])
+            return {'spread':done,'of':len(ready),**({'notice':f'Отправлено {done} из {len(ready)}. '+bad[0]} if bad else {})}
+        return self.new_job('Отправляю в TikTok и Instagram…',run)
+    def check_posts(self,most=30):
+        """What has become of the clips whose time has come. A post without an answer is looked up by its key."""
+        if not self.poster.key:return
+        now=datetime.now().astimezone();moment=lambda x:datetime.fromisoformat(x.replace('Z','+00:00'));told=[]
+        for x in [x for x in self.handed() if x.get('state')=='sending' and now-moment(x['at'])>timedelta(minutes=10) or x.get('state')=='scheduled' and moment(x['when'])<now][:most]:
+            seen=self.poster.find(x['key']) if x['state']=='sending' else self.poster.status(x['post'])
+            with self.lock:
+                if not any(y.get('key')==x['key'] for y in self.handed()):continue   # Taken back meanwhile.
+                if seen is None or seen['state']=='gone':self.forget_handed(x);continue
+                new={**x,'state':seen['state'],'post':seen['post'],'url':seen['url'],'text':seen['text']}
+                if new!=x:self.note_handed(new)
+            if seen['state']=='failed':told.append(f'{growth.PLACES[x["place"]]} @{x["name"]} не принял «{x["title"][:50]}»: {seen["text"] or "причину не назвал"}')
+        for text in told:
+            self.alerts.append(text)
+            try:self.notify(text)
+            except Exception:pass
+        try:old=now-datetime.fromisoformat(self.views()['at'])>timedelta(hours=12)
+        except (KeyError,ValueError,TypeError):old=True
+        if old:self.look_at_views()
+    def views(self):
+        try:found=read_json(self.root/'.views.json');return found if isinstance(found,dict) else {}
+        except (OSError,ValueError):return {}
+    def look_at_views(self):
+        """Views of the linked accounts for thirty days."""
+        now=datetime.now().astimezone();found={};problem=''
+        for a in self.settings['accounts']:
+            if not a.get('link'):continue
+            try:seen=self.poster.views(a['link'],str((now-timedelta(days=30)).date()))
+            except poster.PosterError as e:problem=str(e);continue
+            if seen is None:problem='Просмотры твой тариф Zernio не показывает.'
+            else:found[a['id']]=seen[0]
+        episode.write_json(self.root/'.views.json',{'at':now.isoformat(timespec='seconds'),'accounts':found,'problem':problem})
     def for_place(self,folder,place):
         """(file for this platform, whether a banner is on it). TikTok takes a logo over the video for a sign of somebody else's clip."""
+        if place=='ad':return episode.AD,False
         if place!='tiktok':return 'Short_Final.mp4',False
         if (folder/episode.CLEAN).is_file():return episode.CLEAN,False
         row=next((x for x in read_json(folder.parent/'queue.json')['results'] if x['folder']==folder.name),{})
@@ -774,6 +962,7 @@ class Desk:
     def drop_account(self,b):
         left=[a for a in self.settings['accounts'] if a['id']!=b.get('id')]
         if len(left)==len(self.settings['accounts']):raise ValueError('Аккаунт не найден.')
+        if any(x['account']==b.get('id') and x.get('state') in ('sending','scheduled') for x in self.handed()):raise ValueError('На этот аккаунт ролики уже стоят в расписании. Сначала сними их.')
         self.set_accounts(left)
     def set_accounts(self,accounts):
         new={**self.settings,'accounts':accounts};episode.write_json(self.root/'.settings.json',new);self.settings=new
@@ -786,6 +975,14 @@ class Desk:
             if what=='undo':
                 left=[x for x in handed if not same(x)]
                 if len(left)==len(handed):raise ValueError('Такой отметки нет.')
+                one=next(x for x in handed if same(x))
+                if one.get('state')=='sending':raise ValueError('Ещё неизвестно, принят ли ролик. Проверю сам через несколько минут.')
+                if one.get('state')=='published':raise ValueError('Этот ролик уже вышел. Удалить его можно только в приложении.')
+                if one.get('state')=='scheduled':
+                    if not self.poster.key:raise ValueError('Подключи Zernio, чтобы снять ролик с расписания.')
+                    seen=self.poster.status(one['post'])
+                    if seen['state']=='published':self.note_handed({**one,**{k:seen[k] for k in ('state','url','text')}});raise ValueError('Этот ролик уже вышел. Удалить его можно только в приложении.')
+                    if seen['state']!='gone':self.poster.cancel(one['post'])
                 return episode.write_json(self.root/'.handed.json',left)
             account=next((a for a in self.settings['accounts'] if a['id']==b.get('account')),None)
             if account is None:raise ValueError('Аккаунт не найден.')
@@ -872,6 +1069,9 @@ class Desk:
         if 'each' in b:
             if type(b['each'])!=int or not 1<=b['each']<=10:raise ValueError('На аккаунт может быть от 1 до 10 роликов в день.')
             new['each']=b['each']
+        if 'ahead' in b:
+            if b['ahead'] not in (1,3,7):raise ValueError('Разложить можно на 1, 3 или 7 дней.')
+            new['ahead']=b['ahead']
         if 'goal' in b:
             if type(b['goal'])!=int or not 1000<=b['goal']<=10**9:raise ValueError('Цель — от 1000 просмотров в месяц.')
             new['goal']=b['goal']
@@ -889,19 +1089,22 @@ class Desk:
         self.settings=new
     @property
     def banner(self):return self.root/'.banner.png'
+    @property
+    def ad(self):return self.root/'.ad.png'
     def set_banner(self,b):
-        """Keep the user's picture for all future clips; without a file it is removed."""
+        """Keep the user's picture for all future clips; without a file it is removed. An advertiser's one is apart and never gets into the clips for YouTube."""
         if self.active:raise ValueError('Дождись завершения текущей задачи.')
-        if not b.get('file'):return self.banner.unlink(missing_ok=True)
+        ad=b.get('ad') is True;target=self.ad if ad else self.banner
+        if not b.get('file'):return target.unlink(missing_ok=True)
         key,picture=self.given(b,'file',allow=PICTURE)
         def run(report):
             new=self.root/'.banner.new.png'
             try:
                 autocut.run([autocut.binary('ffmpeg'),'-v','error','-nostdin','-y','-i',str(picture[0]),'-frames:v','1','-vf',"scale='min(1200,iw)':'min(1200,ih)':force_original_aspect_ratio=decrease,format=rgba",str(new)])
-                new.replace(self.banner)
+                new.replace(target)
             except (autocut.MediaCommandError,OSError):raise ValueError('Не удалось прочитать картинку. Подойдёт PNG, JPG или WebP.') from None
             finally:new.unlink(missing_ok=True)
-            self.configure({'banner':True})
+            if not ad:self.configure({'banner':True})
             return {'banner':True}
         return self.new_job('Готовлю баннер…',run,[key])
     def look_around(self,work,report):
@@ -1002,6 +1205,8 @@ class Desk:
             except (OSError,ValueError,KeyError,TypeError):continue
     def check_uploads(self):
         """Ask YouTube about uploaded clips; a blocked one does not come out. Returns (checked, new problems)."""
+        try:self.check_posts()
+        except Exception:pass   # The next hour tries again.
         if not self.account.channel:return 0,[]
         with self.checking:
             now=datetime.now().astimezone();clips=list(self.uploaded(now))
@@ -1303,6 +1508,7 @@ class Handler(BaseHTTPRequestHandler):
                 path=d.ep(match[1])/episode.PREVIEWS/(match[2]+'.jpg')
                 if not path.is_file():raise FileNotFoundError('Файл не найден.')
                 return self.send_file(path,'image/jpeg')
+            if u.path=='/ad.png' and d.ad.is_file():return self.send_file(d.ad,'image/png')
             if u.path=='/banner.png' and d.banner.is_file():return self.send_file(d.banner,'image/png')
             if u.path=='/api/state':return self.send_json(d.state())
             if u.path=='/api/queue':return self.send_json(d.inspect(query.get('episode',[''])[0]))
@@ -1331,7 +1537,7 @@ class Handler(BaseHTTPRequestHandler):
             methods={'/api/process':d.process,'/api/demo':d.demo,'/api/reveal':d.reveal,'/api/edit':d.edit,'/api/connect':d.connect,
                      '/api/upload':d.upload,'/api/schedule':d.schedule,'/api/settings':d.configure,
                      '/api/youtube':d.yt_connect,'/api/youtube/forget':d.yt_disconnect,'/api/publish':d.publish,'/api/retry':d.retry,'/api/speech':d.learn_speech,
-                     '/api/vidiq':d.vidiq,'/api/claude':d.claude,'/api/trends':d.explore,'/api/rewrite':d.rewrite,'/api/stop':d.stop,'/api/remix':d.remix,'/api/banner':d.set_banner,'/api/render':d.render,'/api/mark':d.mark,'/api/stats':d.stats,'/api/gemini':d.gemini,'/api/note':d.note,'/api/shelf':d.shelf,'/api/country':d.hide_country,'/api/account':d.add_account,'/api/account/forget':d.drop_account,'/api/hand':d.hand,'/api/fill':d.fill,'/api/release':d.release,'/api/complain':d.complain,'/api/report':d.report,'/api/swap':d.swap,'/api/voice':d.voice,'/api/delete':d.delete,'/api/forget-source':d.forget_source,'/api/check':d.check_now}
+                     '/api/vidiq':d.vidiq,'/api/claude':d.claude,'/api/trends':d.explore,'/api/rewrite':d.rewrite,'/api/stop':d.stop,'/api/remix':d.remix,'/api/banner':d.set_banner,'/api/render':d.render,'/api/mark':d.mark,'/api/stats':d.stats,'/api/gemini':d.gemini,'/api/note':d.note,'/api/shelf':d.shelf,'/api/country':d.hide_country,'/api/account':d.add_account,'/api/account/forget':d.drop_account,'/api/hand':d.hand,'/api/zernio':d.zernio,'/api/accounts':d.sync,'/api/account/set':d.tune,'/api/spread':d.spread_out,'/api/ad':d.make_ad,'/api/fill':d.fill,'/api/release':d.release,'/api/complain':d.complain,'/api/report':d.report,'/api/swap':d.swap,'/api/voice':d.voice,'/api/delete':d.delete,'/api/forget-source':d.forget_source,'/api/check':d.check_now}
             if u.path not in methods:raise FileNotFoundError('Действие не найдено.')
             try:done=methods[u.path](b)
             except Exception as e:

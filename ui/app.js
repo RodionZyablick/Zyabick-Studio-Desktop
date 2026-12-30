@@ -528,7 +528,8 @@ const places={tiktok:"TikTok",instagram:"Instagram"},moods={fight:"Драки",l
 const opened=new Set();
 async function showShare(){
  const s=await api("/api/share"),list=$("#share-list"),theme=$("#acc-theme"),was=theme.value,none=!s.accounts.length;
- $("#share-hint").textContent=none?"Добавь аккаунты, и программа каждый день подберёт каждому свои ролики. Один момент не выйдет на площадке дважды.":"Переключись в приложении на нужный аккаунт, потом жми «Открыть». Текст уже будет скопирован.";
+ $("#share-hint").textContent=none?"Добавь аккаунты, и программа каждый день подберёт каждому свои ролики. Один момент не выйдет на площадке дважды.":s.accounts.every(a=>!a.clips.length)?"":"Где выкладываешь сам: переключись в приложении на нужный аккаунт и жми «Открыть». Текст уже будет скопирован.";
+ autoShare(s);
  $("#each-box").hidden=none;$("#add-account").open=none;
  theme.replaceChildren(new Option("Всё подряд",""));
  for(const m of Object.keys(moods))theme.add(new Option(moods[m],"mood:"+m));for(const w of s.works)theme.add(new Option("Только «"+w+"»","work:"+w));
@@ -539,9 +540,13 @@ async function showShare(){
  for(const a of s.accounts){
   const box=node("div",null,"account"),head=node("div",null,"account-head"),name=node("div"),gone=btn("Убрать");
   name.append(node("b","@"+a.name),node("small",[places[a.place],a.about||"всё подряд",`сегодня ${a.today} из ${s.each}`].join(" · ")));
+  if(a.views!=null)name.append(node("small",`${short(a.views)} просмотров за 30 дней`+(a.money!=null?` · примерно $${a.money}, если засчитают все`:"")));
   gone.onclick=wrap(async()=>{if(!confirm(`Убрать @${a.name} из программы? Сам аккаунт и отметки о вышедших роликах останутся.`))return;await api("/api/account/forget",{id:a.id});await showShare();});
-  head.append(name,gone);box.append(head);
-  if(!a.clips.length)box.append(node("p",a.today>=s.each?"На сегодня всё.":"Подходящих роликов нет: собери новую серию или смени тему.","fine"));
+  head.append(name,gone);box.append(head);tune(box,a,s);
+  if(!a.holds)box.append(node("p","Выходит сам, по расписанию выше.","fine"));
+  else if(s.zernio&&a.link)box.append(node("p",a.holds,"fine"));
+  if(!a.clips.length&&a.link&&s.zernio&&!(a.ad&&a.place==="tiktok"));
+  else if(!a.clips.length)box.append(node("p",a.today>=s.each?"На сегодня всё.":"Подходящих роликов нет: собери новую серию или смени тему.","fine"));
   for(const x of a.clips){
    const line=node("div",null,"slot give"),img=node("img"),text=node("span"),acts=node("div",null,"row"),id=a.id+x.episode+x.clip;
    const mark=(what,said)=>wrap(async()=>{await api("/api/hand",{...ref(x),account:a.id,what});opened.delete(id);await showShare();status(said);});
@@ -550,7 +555,8 @@ async function showShare(){
    if(x.banner&&a.place==="tiktok")text.append(node("small","С баннером: собран до появления чистых версий. В TikTok лучше без него","bad"));
    const top=node("div",null,"open");top.append(img,text);line.append(top);
    const go=btn(android?.sendTo?"Открыть в "+places[a.place]:"Скопировать текст",opened.has(id)?"quiet":"go"),done=btn("Выложил",opened.has(id)?"go":"quiet"),skip=btn("Не сюда");
-   go.onclick=wrap(async()=>{await copy(x.text);if(android?.sendTo)await onPhone("sendTo",x.episode,x.clip,a.place);opened.add(id);await showShare();status("Текст скопирован, вставь его в описание.");});
+   if(a.ad&&!x.ad){go.textContent="Поставить рекламу";go.className="go";done.disabled=true;go.onclick=wrap(async()=>{if(!app.ad)throw Error("Сначала добавь рекламный баннер ниже.");await waitJob((await api("/api/ad",ref(x))).job);await showShare();status("Готово, теперь открывай.");});}
+   else go.onclick=wrap(async()=>{await copy((a.ad?"Реклама\n":"")+x.text);if(android?.sendTo)await onPhone("sendTo",x.episode,x.clip,a.ad?"ad:"+a.place:a.place);opened.add(id);await showShare();status(a.ad?"Текст скопирован. Перед публикацией включи отметку о рекламе.":"Текст скопирован, вставь его в описание.");});
    done.onclick=mark("out",`Отметил: вышел в @${a.name}.`);skip.onclick=mark("skip","Подобрал другой.");
    acts.append(go,done,skip);line.append(acts);box.append(line);
   }
@@ -558,8 +564,60 @@ async function showShare(){
  }
  const past=$("#share-recent");past.replaceChildren();$("#share-done").hidden=!s.recent.length;
  for(const x of s.recent){const line=node("div",null,"slot"),text=node("span"),b=btn("Вернуть");text.append(node("b",x.title.replace(/\s*#\S+/g,"")),node("small",`${places[x.place]} · @${x.name} · ${new Date(x.day+"T12:00").toLocaleDateString("ru",{day:"numeric",month:"short"})}`));
+  if(x.state==="failed"){text.append(node("small","Не вышел: "+(x.text||"площадка не назвала причину"),"bad"));b.textContent="Повторить";}
+  if(x.state==="published"){line.append(text);if(x.url){const go=node("a","Открыть");go.href=x.url;go.target="_blank";go.rel="noopener noreferrer";line.append(go);}past.append(line);continue;}
   b.onclick=wrap(async()=>{await api("/api/hand",{...ref(x),account:x.account,what:"undo"});await showShare();status("Отметку снял.");});line.append(text,b);past.append(line);}
 }
+// Publishing through the service: one timetable for all accounts, looked through and sent with one button.
+let table=[];const levels={PUBLIC_TO_EVERYONE:"Все",MUTUAL_FOLLOW_FRIENDS:"Друзья",FOLLOWER_OF_CREATOR:"Подписчики",SELF_ONLY:"Только я"};
+const at=t=>new Date(t).toLocaleString("ru",{weekday:"short",day:"numeric",month:"short",hour:"2-digit",minute:"2-digit"});
+function autoShare(s){
+ const byself=s.accounts.filter(a=>!a.holds),who=Object.fromEntries(s.accounts.map(a=>[a.id,a])),ahead=$("#ahead"),list=$("#table"),wait=$("#waiting");table=s.timetable;
+ $("#auto-share").hidden=!byself.length&&!s.waiting.length;$("#sync").hidden=!s.zernio;$("#ad-box").hidden=!s.accounts.some(a=>a.ad);
+ ahead.replaceChildren();for(const n of [1,3,7]){const b=btn(String(n),"");b.setAttribute("aria-pressed",String(n===s.ahead));b.onclick=wrap(async()=>{await api("/api/settings",{ahead:n});await showShare();});ahead.append(b);}
+ list.replaceChildren();$("#table-box").hidden=$("#consent").hidden=$("#spread").hidden=!table.length;
+ $("#table-head").textContent=`Посмотреть: ${clips(table.length)}`;$("#spread").textContent=`Запланировать ${clips(table.length)}`;
+ for(const x of table){
+  const a=who[x.account],line=node("div",null,"slot give"),img=node("img"),text=node("span"),top=node("div",null,"open"),acts=node("div",null,"row"),play=btn("Посмотреть"),skip=btn("Не сюда");
+  img.loading="lazy";img.alt="";img.src=`/cover/${encodeURIComponent(x.episode)}/${encodeURIComponent(x.clip)}?key=${encodeURIComponent(key)}`;
+  text.append(node("b",x.title.replace(/\s*#\S+/g,"")),node("small",`${at(x.when)} · ${places[a.place]} @${a.name}`+(a.ad?" · с рекламой":"")));top.append(img,text);
+  play.onclick=()=>{const old=line.querySelector("video");if(old){old.remove();return;}const v=node("video");v.controls=v.playsInline=v.autoplay=true;v.src=`/media/${encodeURIComponent(x.episode)}/${encodeURIComponent(x.clip)}/${x.file}?key=${encodeURIComponent(key)}`;line.append(v);};
+  skip.onclick=wrap(async()=>{await api("/api/hand",{...ref(x),account:a.id,what:"skip"});await showShare();status("Подобрал другой.");});
+  acts.append(play,skip);line.append(top,acts);list.append(line);
+ }
+ wait.replaceChildren();$("#waiting-box").hidden=!s.waiting.length;$("#waiting-head").textContent=`Уже в расписании: ${s.waiting.length}`;
+ for(const x of s.waiting){const line=node("div",null,"slot"),text=node("span"),b=btn("Снять");text.append(node("b",x.title.replace(/\s*#\S+/g,"")),node("small",`${at(x.when)} · ${places[x.place]} @${x.name}`+(x.state==="sending"?" · проверяю, принят ли":"")));
+  b.onclick=wrap(async()=>{await api("/api/hand",{...ref(x),account:x.account,what:"undo"});await showShare();status("Снял с расписания.");});line.append(text,b);wait.append(line);}
+ $("#zernio-state").textContent=s.zernio?"подключена":"";$("#zernio-steps").hidden=$("#zernio-field").hidden=s.zernio;$("#zernio-go").textContent=s.zernio?"Отключить":"Подключить";$("#zernio-go").className=s.zernio?"quiet":"go";
+ $("#zernio-note").textContent=s.zernio?"Подключена. Ролики выходят сами, даже когда телефон выключен."+(s.views_problem?" "+s.views_problem:""):"Ролики будут выходить сами в TikTok и Instagram по расписанию, на все аккаунты сразу.";
+ const view=$("#ad-view");view.hidden=$("#ad-drop").hidden=!app.ad;$("#ad-pick").textContent=app.ad?"Заменить":"Выбрать картинку";if(app.ad)view.src=`/ad.png?key=${encodeURIComponent(key)}&at=${app.ad}`;
+}
+// The choices of one account. TikTok forbids choosing for the author, so nothing is marked in advance.
+function tune(box,a,s){
+ const more=node("details"),form=node("div",null,"grid"),set=change=>wrap(async()=>{await api("/api/account/set",{id:a.id,...change()});await showShare();});
+ const flag=(label,on,change)=>{const l=node("label",null,"switch wide"),i=node("input");i.type="checkbox";i.checked=!!on;l.append(node("span",label),i);i.onchange=change(i);form.append(l);return i;};
+ more.append(node("summary","Настройки"),form);
+ if(a.place==="tiktok"&&a.link&&s.zernio&&!a.ad){
+  const label=node("label","Кто увидит","field wide"),pick=node("select"),now=a.tik||{};pick.add(new Option("Выбери",""));for(const l of a.levels||[])pick.add(new Option(levels[l]||l,l));pick.value=now.privacy||"";label.append(pick);form.append(label);
+  const names={comment:"Разрешить комментарии",duet:"Разрешить дуэты",stitch:"Разрешить склейки"},boxes={},send=()=>set(()=>({privacy:pick.value,...Object.fromEntries(Object.entries(boxes).map(([k,i])=>[k,i.checked]))}));
+  for(const k of a.may||[])boxes[k]=flag(names[k],now[k],()=>e=>{if(pick.value)send()(e);});
+  pick.onchange=e=>{if(pick.value)send()(e);};more.open=!now.privacy;
+ }
+ flag("Под рекламу",a.ad,i=>set(()=>({ad:i.checked})));
+ if(a.ad){const label=node("label","Платят за 1000 просмотров, $","field wide"),i=node("input");i.inputMode="decimal";i.maxLength=7;i.value=a.rate||"";i.placeholder="0.3";label.append(i);form.append(label);i.onchange=set(()=>({rate:Number(i.value.replace(",","."))||0}));}
+ box.append(more);
+}
+$("#spread").onclick=wrap(async()=>{const r=await waitJob((await api("/api/spread",{seen:true,items:table.map(({account,episode,clip,when})=>({account,episode,clip,when}))})).job).finally(()=>showShare());status(r.notice||`В расписании ${clips(r.spread)}.`,!!r.notice);});
+$("#sync").onclick=wrap(async()=>{await waitJob((await api("/api/accounts",{})).job);await showShare();status("Обновил.");});
+$("#zernio").onsubmit=wrap(async()=>{
+ const key=app.zernio?"":$("#zernio-key").value.trim();if(!app.zernio&&!key)throw Error("Вставь ключ Zernio.");
+ $("#zernio-go").textContent="Проверяю";
+ try{await api("/api/zernio",{key});$("#zernio-key").value="";}finally{await refresh();await showShare();}
+ status(key?"Автопубликация подключена.":"Отключил. Что уже стоит в расписании Zernio, выйдет.");
+});
+$("#ad-pick").onclick=()=>{$("#ad-file").value="";$("#ad-file").click();};
+$("#ad-file").onchange=wrap(async()=>{const f=$("#ad-file").files[0];if(!f)return;await waitJob((await api("/api/banner",{ad:true,file:await send(f)})).job);await showShare();status("Рекламный баннер сохранён.");});
+$("#ad-drop").onclick=wrap(async()=>{await api("/api/banner",{ad:true});await refresh();await showShare();});
 $("#account").onsubmit=wrap(async()=>{
  const t=$("#acc-theme"),first=!app.settings.accounts.some(a=>a.place==="tiktok");await api("/api/account",{place:$("#acc-place").value,name:$("#acc-name").value,theme:t.value,about:t.value?t.selectedOptions[0].text:""});
  const tik=$("#acc-place").value==="tiktok";$("#acc-name").value="";await refresh();await showShare();status(tik&&first&&app.banner?"Добавил. Новые ролики буду собирать ещё и без баннера, это немного дольше.":"Аккаунт добавлен.");

@@ -337,9 +337,9 @@ public final class MainActivity extends Activity {
                     try {
                         JSONObject info = new JSONObject(value);
                         Uri file = FileProvider.getUriForFile(MainActivity.this, getPackageName() + ".files", new File(info.getString("path")));
-                        error = openIn(file, place.equals("tiktok")
+                        error = openIn(file, place.endsWith("tiktok")
                                 ? new String[]{"com.zhiliaoapp.musically", "com.ss.android.ugc.trill"} : new String[]{"com.instagram.android"})
-                                ? null : (place.equals("tiktok") ? "TikTok" : "Instagram") + " не найден на телефоне. Установи его и войди в аккаунт.";
+                                ? null : (place.endsWith("tiktok") ? "TikTok" : "Instagram") + " не найден на телефоне. Установи его и войди в аккаунт.";
                     } catch (JSONException | RuntimeException e) {
                         error = String.valueOf(e.getMessage());
                     }

@@ -215,8 +215,8 @@ def save_clip(episode, clip):
 
 
 def share_file(episode, clip, place):
-    """The file for another platform: TikTok gets the one without the banner."""
-    return clip_file(episode, clip, _server.desk.for_place(_server.desk.clip(episode, clip), place)[0])
+    """The file for another platform: TikTok gets the one without the banner, «ad:…» the one with the advertiser's."""
+    return clip_file(episode, clip, _server.desk.for_place(_server.desk.clip(episode, clip), 'ad' if place.startswith('ad:') else place)[0])
 
 
 def save_report():
