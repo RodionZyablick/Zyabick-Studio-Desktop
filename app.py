@@ -10,7 +10,7 @@ import argparse, hmac, json, math, os, re, secrets, shutil, stat, subprocess, sy
 import asr, autocut, episode, growth, journal, mind, studio, styles, titles, trends, writer, youtube, batch_upload, schedule_release
 from upload_private import selected_channel
 
-VERSION = '1.8.0'
+VERSION = '1.8.1'
 HOME = Path(__file__).resolve().parent
 UI = HOME / 'ui'
 ASSETS = {'/':'index.html','/cat.svg':'cat.svg','/app.js':'app.js','/style.css':'style.css'}
@@ -975,6 +975,13 @@ class Desk:
         if self.active:raise ValueError('Дождись завершения текущей задачи.')
         self.account.disconnect()
         self.configure({'auto':False})
+    def hide_country(self,b):
+        if not self.account.channel:raise ValueError('Сначала подключи канал YouTube.')
+        if not self.account.manage:raise ValueError('Подключи канал заново: у прежнего входа нет права менять канал.')
+        def run(report):
+            report('Убираю страну канала…')
+            return {'hidden':self.account.hide_country(self.root/'.channel-backup.json')}
+        return self.new_job('Убираю страну канала…',run)
     def publish(self,b):
         dest=self.ep(b.get('episode'));clips=b.get('clips')
         if clips is not None and (not isinstance(clips,list) or not all(isinstance(c,str) and SHORT.fullmatch(c) for c in clips)):raise ValueError('Выбери ролики.')
@@ -1324,7 +1331,7 @@ class Handler(BaseHTTPRequestHandler):
             methods={'/api/process':d.process,'/api/demo':d.demo,'/api/reveal':d.reveal,'/api/edit':d.edit,'/api/connect':d.connect,
                      '/api/upload':d.upload,'/api/schedule':d.schedule,'/api/settings':d.configure,
                      '/api/youtube':d.yt_connect,'/api/youtube/forget':d.yt_disconnect,'/api/publish':d.publish,'/api/retry':d.retry,'/api/speech':d.learn_speech,
-                     '/api/vidiq':d.vidiq,'/api/claude':d.claude,'/api/trends':d.explore,'/api/rewrite':d.rewrite,'/api/stop':d.stop,'/api/remix':d.remix,'/api/banner':d.set_banner,'/api/render':d.render,'/api/mark':d.mark,'/api/stats':d.stats,'/api/gemini':d.gemini,'/api/note':d.note,'/api/shelf':d.shelf,'/api/account':d.add_account,'/api/account/forget':d.drop_account,'/api/hand':d.hand,'/api/fill':d.fill,'/api/release':d.release,'/api/complain':d.complain,'/api/report':d.report,'/api/swap':d.swap,'/api/voice':d.voice,'/api/delete':d.delete,'/api/forget-source':d.forget_source,'/api/check':d.check_now}
+                     '/api/vidiq':d.vidiq,'/api/claude':d.claude,'/api/trends':d.explore,'/api/rewrite':d.rewrite,'/api/stop':d.stop,'/api/remix':d.remix,'/api/banner':d.set_banner,'/api/render':d.render,'/api/mark':d.mark,'/api/stats':d.stats,'/api/gemini':d.gemini,'/api/note':d.note,'/api/shelf':d.shelf,'/api/country':d.hide_country,'/api/account':d.add_account,'/api/account/forget':d.drop_account,'/api/hand':d.hand,'/api/fill':d.fill,'/api/release':d.release,'/api/complain':d.complain,'/api/report':d.report,'/api/swap':d.swap,'/api/voice':d.voice,'/api/delete':d.delete,'/api/forget-source':d.forget_source,'/api/check':d.check_now}
             if u.path not in methods:raise FileNotFoundError('Действие не найдено.')
             try:done=methods[u.path](b)
             except Exception as e:

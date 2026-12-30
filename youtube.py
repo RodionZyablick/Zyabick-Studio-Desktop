@@ -19,6 +19,8 @@ UPLOAD = 'https://www.googleapis.com/upload/youtube/v3/videos'
 SCOPES = 'https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.readonly ' \
          'https://www.googleapis.com/auth/youtube.force-ssl ' \
          'https://www.googleapis.com/auth/yt-analytics.readonly'  # force-ssl only takes a blocked clip off the schedule; analytics shows how clips are watched
+# What channels.update may change besides the country.
+BRANDING = {'description': 'описание', 'keywords': 'ключевые слова', 'defaultLanguage': 'язык', 'trackingAnalyticsAccountId': 'Google Analytics', 'unsubscribedTrailer': 'трейлер'}
 CHUNK = 4 * 1024 * 1024      # a multiple of 256 KiB, as the resumable protocol requires
 LEAD = timedelta(minutes=30)  # time for YouTube to process the video and check copyright
 REASONS = {
@@ -190,6 +192,32 @@ class Account:
         answer = _json(API + '/videos?part=status', body, {'Authorization': 'Bearer ' + self.token(), 'Content-Type': 'application/json; charset=UTF-8'}, 'PUT').get('status', {})
         if answer.get('privacyStatus') != 'private' or answer.get('publishAt'):
             raise YouTubeError('YouTube не снял ролик с расписания.')
+
+    def _branding(self):
+        items = _json(API + '/channels?' + urlencode({'part': 'brandingSettings', 'id': self.channel['id']}), headers={'Authorization': 'Bearer ' + self.token()}).get('items')
+        if not items or not isinstance(items[0].get('brandingSettings', {}).get('channel'), dict):
+            raise YouTubeError('YouTube не отдал настройки канала. Ничего не менял.')
+        return items[0]['brandingSettings']['channel']
+
+    def hide_country(self, backup):
+        """Clear the country of the channel. False if there was none.
+
+        YouTube overwrites all these settings at once and clears what is left out, so everything else is sent back as it was."""
+        old = self._branding()
+        if not old.get('country'):
+            return False
+        Path(backup).write_text(json.dumps(old, ensure_ascii=False, indent=2), encoding='utf-8')
+        # Without a language YouTube would set English.
+        kept = {'defaultLanguage': 'ru', **{k: old[k] for k in BRANDING if old.get(k)}}
+        body = json.dumps({'id': self.channel['id'], 'brandingSettings': {'channel': kept}}).encode()
+        _json(API + '/channels?part=brandingSettings', body, {'Authorization': 'Bearer ' + self.token(), 'Content-Type': 'application/json; charset=UTF-8'}, 'PUT')
+        new = self._branding()
+        lost = [name for k, name in BRANDING.items() if (old.get(k) or '') != (new.get(k) or '') and (k != 'defaultLanguage' or old.get(k))]
+        if lost:
+            raise YouTubeError(f'Проверь канал в YouTube Studio, могло измениться: {", ".join(lost)}. Копия прежних настроек сохранена в папке программы, {Path(backup).name}.')
+        if new.get('country'):
+            raise YouTubeError('YouTube не убрал страну. Остальные настройки канала прежние.')
+        return True
 
     def upload(self, video, meta, privacy, publish_at=None, kids=False, synthetic=False, progress=lambda percent: None, pause=time.sleep):
         """Send one file with the resumable protocol and return (video id, privacy)."""

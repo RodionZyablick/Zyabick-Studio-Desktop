@@ -18,7 +18,13 @@ class Google(BaseHTTPRequestHandler):
         if self.path.startswith('/videos'):
             ids=parse_qs(urlsplit(self.path).query)['id'][0].split(',')
             return self.reply(200,json.dumps({'items':[{'id':i,**self.server.shown[i]} for i in ids if i in self.server.shown]}).encode())
+        if 'brandingSettings' in self.path:return self.reply(200,json.dumps({'items':[{'brandingSettings':{'channel':self.server.branding}}]}).encode())
         self.reply(200,json.dumps({'items':[{'id':'UC'+'a'*22,'snippet':{'title':'Zyablick'}}]}).encode())
+    def do_PUT_channel(self,raw):
+        s=self.server;new=json.loads(raw)['brandingSettings']['channel'];s.sent=new
+        s.branding={'title':s.branding['title'],'defaultLanguage':'en',**new,**({'country':'RU'} if s.stubborn else {})}
+        if s.forgetful:s.branding.pop('description',None)
+        self.reply(200,b'{}')
     def do_POST(self):
         s=self.server;raw=self.rfile.read(int(self.headers['Content-Length']))
         if self.path=='/token':
@@ -30,6 +36,7 @@ class Google(BaseHTTPRequestHandler):
         s.metas.append(json.loads(raw));s.data=b'';self.reply(200,Location=f'http://127.0.0.1:{s.server_address[1]}/session')
     def do_PUT(self):
         s=self.server;raw=self.rfile.read(int(self.headers['Content-Length']))
+        if self.path.startswith('/channels'):return self.do_PUT_channel(raw)
         if self.path.startswith('/videos'):
             s.updates.append(json.loads(raw));return self.reply(200,json.dumps(s.updates[-1]).encode())
         span,size=self.headers['Content-Range'][6:].split('/')
@@ -50,7 +57,7 @@ class YouTube(unittest.TestCase):
     def setUp(self):
         self.g=g=ThreadingHTTPServer(('127.0.0.1',0),Google)
         g.tokens,g.metas,g.videos,g.data,g.breaks,g.keep_half,g.dead,g.expired,g.refuse=[],[],[],b'',0,False,False,False,''
-        g.shown,g.updates={},[]
+        g.shown,g.updates={},[];g.stubborn=g.forgetful=False;g.sent=None;g.branding={'title':'Z','description':'О канале','keywords':'аниме','country':'RU','unsubscribedTrailer':'v1'}
         threading.Thread(target=g.serve_forever,daemon=True).start()
         self.addCleanup(g.server_close);self.addCleanup(g.shutdown)
         base=f'http://127.0.0.1:{g.server_address[1]}'
@@ -59,6 +66,14 @@ class YouTube(unittest.TestCase):
         t=tempfile.TemporaryDirectory();self.addCleanup(t.cleanup);self.root=Path(t.name)
         self.client=self.root/'client.json';self.client.write_text(json.dumps({'installed':{'client_id':'CI','client_secret':'CS'}}))
         self.desk=app.Desk(self.root/'data');self.waited=[];self.desk.pause=self.waited.append
+    def test_country_goes_and_the_rest_stays(self):
+        self.assertRaisesRegex(ValueError,'подключи канал',self.desk.hide_country,{});self.connect();old=dict(self.g.branding);run=lambda:self.job(self.desk.hide_country({}))
+        self.assertTrue(run()['result']['hidden']);self.assertEqual(self.g.branding,{'title':'Z','description':'О канале','keywords':'аниме','unsubscribedTrailer':'v1','defaultLanguage':'ru'})
+        self.assertNotIn('title',self.g.sent);self.assertEqual(json.loads((self.desk.root/'.channel-backup.json').read_text()),old)
+        self.g.sent=None;self.assertFalse(run()['result']['hidden']);self.assertIsNone(self.g.sent)
+        self.g.branding={**old,'defaultLanguage':'uk'};self.g.stubborn=True;self.assertIn('не убрал страну',run()['message']);self.assertEqual(self.g.sent['defaultLanguage'],'uk')
+        self.g.forgetful=True;self.assertIn('описание',run()['message'])
+        self.desk.account.data['manage']=False;self.assertRaisesRegex(ValueError,'заново',self.desk.hide_country,{})
     def browser(self,url,**change):
         q={k:v[0] for k,v in parse_qs(urlsplit(url).query).items()};self.asked=q
         answer={'state':q['state'],'code':'CODE',**change}

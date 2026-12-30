@@ -414,7 +414,7 @@ function settings(){
  $("#claude-state").textContent=app.writer?"подключены":"";$("#vidiq-state").textContent=app.vidiq?"подключён":"";
  $("#publishing").hidden=!app.youtube;auto.hidden=!android&&!app.youtube;$("#demo").hidden=!!android;
  const s=app.settings;$("#auto-row").hidden=!app.youtube;$("#auto-now").checked=s.auto;$("#auto-note").textContent=plan().replace(/^./,c=>c.toUpperCase());
- $("#linked").hidden=!app.youtube;$("#manage-note").hidden=!app.youtube||app.manage;$("#connect").hidden=!!app.youtube;$("#channel-name").textContent=app.youtube?.title||"";
+ $("#linked").hidden=!app.youtube;$("#manage-note").hidden=!app.youtube||app.manage;$("#hide-country").hidden=!app.youtube;$("#connect").hidden=!!app.youtube;$("#channel-name").textContent=app.youtube?.title||"";
  $("#save-row").hidden=!android;field$("save").checked=s.save;field$("auto").checked=s.auto;field$("probe").checked=s.probe;
  auto.querySelector(`[value=${s.mode}]`).checked=true;$("#times-row").hidden=s.mode!=="schedule";
  if(document.activeElement!==field$("times"))field$("times").value=s.times.join(", ");
@@ -597,6 +597,7 @@ $("#check-now").onclick=wrap(async()=>{const r=await waitJob((await api("/api/ch
 let told=0;
 function alerts(){const all=app.alerts||[];if(all.length>told)status(all[all.length-1],true);told=all.length;}
 setInterval(async()=>{if(busy||document.hidden||dirty.size||!app.youtube)return;try{const n=(await api("/api/state")).alerts;if(n.length!==told&&!busy){await refresh();if(document.querySelector(".clip details[open]")===null)await showQueue();alerts();}}catch{}},120000);
+$("#hide-country").onclick=wrap(async()=>{if(!confirm("Убрать страну из «О канале»? Описание и ключевые слова останутся. Для монетизации YouTube может попросить выбрать страну снова, это делается в Studio."))return;const r=await waitJob((await api("/api/country",{})).job);status(r.hidden?"Страну убрал. В «О канале» может обновиться не сразу.":"Страна и так не указана.");});
 $("#forget").onclick=wrap(async()=>{if(!confirm("Отключить канал? Уже загруженные ролики останутся на YouTube."))return;await api("/api/youtube/forget",{});await refresh();});
 
 (async()=>{try{await refresh();if(app.active&&!watching){locks(true);try{const r=await waitJob(app.active);if(r.count!==undefined||r.planned!==undefined)finished(r);}finally{locks(false);}}
